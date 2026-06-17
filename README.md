@@ -4,36 +4,36 @@ ConnectVee is an advanced, multi-service collaborative video conferencing and si
 
 ---
 
-## 🏗️ System Architecture Design
+## System Architecture Design
 
 The platform uses a decoupled, service-oriented architecture containing multiple frontend clients and backend servers working together over HTTP, WebSockets, and WebRTC protocols.
 
 ```mermaid
 graph TD
-    subgraph Client Tier [Frontend / Clients]
-        LP[Landing & Login Page <br/> React + Firebase Auth]
-        VC[Video & Collaboration Room <br/> React Client]
-        WB[Whiteboard / Collab <br/> Next.js + Clerk]
-        AM[Avatar Meeting Client <br/> React + Socket.IO Client]
-        ASL[ASL Web Camera Detection <br/> TFJS Model]
+    subgraph ClientTier ["Client Tier (Frontend / Clients)"]
+        LP["Landing & Login Page <br/> React + Firebase Auth"]
+        VC["Video & Collaboration Room <br/> React Client"]
+        WB["Whiteboard / Collab <br/> Next.js + Clerk"]
+        AM["Avatar Meeting Client <br/> React + Socket.IO Client"]
+        ASL["ASL Web Camera Detection <br/> TFJS Model"]
     end
 
-    subgraph Service Tier [Backend Services]
-        NodeAPI[AI Express Backend <br/> Port 3001]
-        FastAPI[Python Video Backend <br/> Port 8000]
-        NextServer[Next.js Server <br/> Port 3000 (Collab)]
-        Convex[Convex Cloud DB <br/> Real-time Storage]
-        Liveblocks[Liveblocks <br/> Presence / Cursor Sync]
-        RewindWS[Rewind WS Server <br/> Port 9000]
-        MeetWS[Socket.IO Server <br/> Port 3000 (Avatar)]
+    subgraph ServiceTier ["Service Tier (Backend Services)"]
+        NodeAPI["AI Express Backend <br/> Port 3001"]
+        FastAPI["Python Video Backend <br/> Port 8000"]
+        NextServer["Next.js Server <br/> Port 3000 (Collab)"]
+        Convex["Convex Cloud DB <br/> Real-time Storage"]
+        Liveblocks["Liveblocks <br/> Presence / Cursor Sync"]
+        RewindWS["Rewind WS Server <br/> Port 9000"]
+        MeetWS["Socket.IO Server <br/> Port 3000 (Avatar)"]
     end
 
-    subgraph External APIs [External Providers]
-        Firebase[Firebase Authentication]
-        Groq[Groq LLM API]
-        SerpAPI[SerpAPI Google Search]
-        Brevo[Brevo SMTP Server]
-        Clerk[Clerk Auth Provider]
+    subgraph ExternalAPIs ["External APIs (External Providers)"]
+        Firebase["Firebase Authentication"]
+        Groq["Groq LLM API"]
+        SerpAPI["SerpAPI Google Search"]
+        Brevo["Brevo SMTP Server"]
+        Clerk["Clerk Auth Provider"]
     end
 
     %% Authentication Flow
@@ -60,7 +60,7 @@ graph TD
     AM -->|Voice & Signal events| MeetWS
     MeetWS -->|Broadcasts speech text| AM
     AM -->|Animates 3D Avatar| AM
-    FastAPI -->|Speech-to-Text Transcription| OpenAI[Whisper / Ollama]
+    FastAPI -->|Speech-to-Text Transcription| OpenAI["Whisper / Ollama"]
 ```
 
 ---
