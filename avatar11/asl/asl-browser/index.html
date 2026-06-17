@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASL Top 41 Browser Recognition</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@3.21.0/dist/tf-backend-wasm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic@0.5.1675471629/holistic.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3.1675466124/drawing_utils.js"></script>
+</head>
+<body>
+  <main class="app">
+    <section class="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay"></canvas>
+      <div id="hud" class="hud">
+        <div class="row">
+          <span class="label">Prediction</span>
+          <span id="prediction" class="value">READY (41 WORDS)...</span>
+        </div>
+        <div class="row">
+          <span class="label">Confidence</span>
+          <span id="confidence" class="value">-</span>
+        </div>
+        <div class="row">
+          <span class="label">FPS</span>
+          <span id="fps" class="value">0.0</span>
+        </div>
+      </div>
+    </section>
+    <section class="status">
+      <p id="statusText">Loading model and labels...</p>
+    </section>
+  </main>
+
+    <script type="module" src="main.js?v=13"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+from fastapi import FastAPI, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from faster_whisper import WhisperModel
+from openai import OpenAI
+import os, sqlite3, uuid
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+client = OpenAI(api_key="YOUR_OPENAI_API_KEY")
+
+DB_FILE = "meetings.db"
+conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+cur = conn.cursor()
+cur.execute("""
+CREATE TABLE IF NOT EXISTS meetings (
+    id TEXT PRIMARY KEY,
+    filename TEXT,
+    transcript TEXT,
+    summary TEXT
+)
+""")
+conn.commit()
+
+model = WhisperModel("small")
+
+@app.post("/save-meeting")
+async def save_meeting(file: UploadFile):
+    meeting_id = str(uuid.uuid4())
+    filename = f"uploads/{meeting_id}_{file.filename}"
+    os.makedirs("uploads", exist_ok=True)
+    with open(filename, "wb") as f:
+        f.write(await file.read())
+
+    # Transcription with timestamps
+    segments, _ = model.transcribe(filename)
+    transcript_text = "\n".join(
+        [f"[{s.start:.2f}] Speaker: {s.text}" for s in segments]
+    )
+
+    # Summarize
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": f"Summarize this:\n{transcript_text}"}],
+    )
+    summary = response.choices[0].message.content
+
+    cur.execute("INSERT INTO meetings VALUES (?, ?, ?, ?)",
+                (meeting_id, filename, transcript_text, summary))
+    conn.commit()
+
+    return {"id": meeting_id, "transcript": transcript_text, "summary": summary}
+
+@app.get("/meeting/{meeting_id}")
+async def get_meeting(meeting_id: str):
+    cur.execute("SELECT transcript, summary FROM meetings WHERE id=?", (meeting_id,))
+    row = cur.fetchone()
+    if not row:
+        return {"error": "Not found"}
+    return {"id": meeting_id, "transcript": row[0], "summary": row[1]}
+
+@app.get("/meetings")
+async def list_meetings():
+    cur.execute("SELECT id, filename FROM meetings")
+    rows = cur.fetchall()
+    return [{"id": r[0], "filename": r[1]} for r in rows]

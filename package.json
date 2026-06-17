@@ -1,0 +1,24 @@
+{
+  "name": "connectvee_prototype",
+  "version": "1.0.0",
+  "description": "ConnectVee Prototype — Login/Signup linked to Collaboration Meeting Dashboard",
+  "private": true,
+  "scripts": {
+    "predev": "node scripts/kill-ports.js",
+    "dev": "concurrently --names \"LOGIN,MEETING-UI,BACKEND,REWIND,AI,COLLAB\" --prefix-colors \"cyan,green,yellow,magenta,blue,white\" \"npm run dev:login\" \"npm run dev:meeting\" \"npm run dev:backend\" \"npm run dev:rewind\" \"npm run dev:ai\" \"npm run dev:collab\"",
+    "dev:login": "cd firstlandpageloginpageint && npx vite --host --port 5173 --force",
+    "dev:meeting": "cd integrated_collab_rewind/integrated_collab_overlay/frontend && npx vite --host --port 5174 --force",
+    "dev:backend": "cd integrated_collab_rewind/integrated_collab_overlay/backend && python main.py 2>&1",
+    "dev:rewind": "cd integrated_collab_rewind/rewind-server && node server.js",
+    "dev:ai": "cd ai-backend && node server.js",
+    "dev:collab": "cd integrated_collab_rewind/integrated_collab_overlay/collab && npx next dev --hostname 0.0.0.0 --port 3000",
+    "install:all": "cd firstlandpageloginpageint && npm install && cd ../integrated_collab_rewind/integrated_collab_overlay/frontend && npm install && cd ../../rewind-server && npm install && cd ../../ai-backend && npm install && cd ../integrated_collab_rewind/integrated_collab_overlay/collab && npm install"
+  },
+  "dependencies": {
+    "concurrently": "^8.2.2",
+    "lucide-react": "^0.577.0"
+  },
+  "devDependencies": {
+    "selfsigned": "^5.5.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "connectvee-ai-backend",
+  "version": "1.0.0",
+  "description": "AI Assistant backend for ConnectVee — streams responses via SSE using OpenRouter",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.0",
+    "groq-sdk": "^0.8.0",
+    "nodemailer": "^8.0.1"
+  }
+}

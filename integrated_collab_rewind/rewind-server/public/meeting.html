@@ -1,0 +1,1311 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MeetFlow — Meeting</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: #0f0f13;
+            height: 100vh;
+            overflow: hidden;
+            color: #fff;
+        }
+
+        /* ===== TOP BAR ===== */
+        .top-bar {
+            position: fixed;
+            top: 0; left: 0; right: 0;
+            height: 56px;
+            background: rgba(15,15,19,0.92);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid rgba(255,255,255,0.06);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 20px;
+            z-index: 100;
+        }
+
+        .top-left {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .top-logo {
+            font-size: 16px;
+            font-weight: 700;
+            color: #a5b4fc;
+            letter-spacing: -0.3px;
+        }
+
+        .meeting-timer {
+            color: #888;
+            font-size: 13px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .top-center {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .meeting-code-badge {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 8px;
+            padding: 6px 14px;
+            font-size: 14px;
+            font-family: 'Consolas', 'SF Mono', monospace;
+            letter-spacing: 2px;
+            color: #ccc;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            user-select: all;
+        }
+
+        .copy-btn {
+            background: none;
+            border: none;
+            color: #888;
+            cursor: pointer;
+            padding: 2px;
+            display: flex;
+            transition: color .2s;
+        }
+
+        .copy-btn:hover { color: #fff; }
+
+        .copy-toast {
+            position: fixed;
+            top: 64px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #22c55e;
+            color: white;
+            padding: 6px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            z-index: 200;
+            display: none;
+            animation: fadeInDown .25s ease-out;
+        }
+
+        @keyframes fadeInDown {
+            from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+            to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+
+        .top-right {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* Rewind & Playback toggle button */
+        .rewind-playback-btn {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.1);
+            color: #ccc;
+            padding: 7px 14px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            transition: all .2s;
+        }
+
+        .rewind-playback-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+
+        .rewind-playback-btn.active {
+            background: rgba(99,102,241,0.25);
+            border-color: #6366f1;
+            color: #a5b4fc;
+        }
+
+        .rewind-playback-btn svg { width: 14px; height: 14px; }
+
+        .participants-badge {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 8px;
+            padding: 7px 12px;
+            font-size: 12px;
+            color: #ccc;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        /* ===== VIDEO AREA ===== */
+        .video-area {
+            position: fixed;
+            top: 56px;
+            left: 0; right: 0;
+            bottom: 80px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+
+        .video-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 1100px;
+            aspect-ratio: 16 / 9;
+            background: #18181f;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 8px 40px rgba(0,0,0,0.3);
+        }
+
+        .video-wrapper canvas,
+        .video-wrapper video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+
+        /* LIVE badge */
+        .live-badge {
+            position: absolute;
+            top: 14px;
+            left: 14px;
+            background: #dc2626;
+            color: white;
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            z-index: 10;
+        }
+
+        .live-badge.dvr-mode {
+            background: rgba(255,255,255,0.12);
+            backdrop-filter: blur(8px);
+        }
+
+        /* No-video placeholder */
+        .no-video {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #555;
+            gap: 12px;
+        }
+
+        .no-video svg { width: 48px; height: 48px; opacity: 0.4; }
+        .no-video span { font-size: 14px; }
+
+        /* ===== REWIND & PLAYBACK PANEL ===== */
+        .rp-panel {
+            position: absolute;
+            top: 14px;
+            right: 14px;
+            z-index: 20;
+            background: rgba(15,15,19,0.94);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 14px;
+            padding: 16px 18px;
+            min-width: 280px;
+            display: none;
+            flex-direction: column;
+            gap: 14px;
+            box-shadow: 0 12px 48px rgba(0,0,0,0.5);
+            animation: panelIn .2s ease-out;
+        }
+
+        .rp-panel.visible { display: flex; }
+
+        @keyframes panelIn {
+            from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+            to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        .rp-panel-title {
+            font-size: 13px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: #e2e8f0;
+        }
+
+        .rp-panel-title svg { width: 14px; height: 14px; }
+
+        /* Duration selector row */
+        .rp-dur-label {
+            font-size: 11px;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 6px;
+        }
+
+        .rp-dur-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        .rp-dur-btn {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.08);
+            color: #aaa;
+            padding: 5px 11px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all .2s;
+        }
+
+        .rp-dur-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+
+        .rp-dur-btn.sel {
+            background: rgba(99,102,241,0.25);
+            border-color: #6366f1;
+            color: #a5b4fc;
+        }
+
+        /* Playback transport controls */
+        .rp-transport {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding-top: 4px;
+        }
+
+        .rp-transport-btn {
+            background: rgba(255,255,255,0.06);
+            border: 1px solid rgba(255,255,255,0.08);
+            color: #ccc;
+            width: 40px; height: 40px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all .2s;
+        }
+
+        .rp-transport-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
+
+        .rp-transport-btn.primary-transport {
+            background: #6366f1;
+            border-color: #6366f1;
+            color: white;
+            width: 48px; height: 48px;
+            border-radius: 50%;
+        }
+
+        .rp-transport-btn.primary-transport:hover { background: #818cf8; }
+
+        .rp-transport-btn svg { width: 18px; height: 18px; }
+
+        .rp-transport-btn.primary-transport svg { width: 22px; height: 22px; }
+
+        /* Jump to live from panel */
+        .rp-jump-live {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            background: #dc2626;
+            border: none;
+            color: white;
+            padding: 8px 0;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background .2s;
+        }
+
+        .rp-jump-live:hover { background: #ef4444; }
+        .rp-jump-live svg { width: 12px; height: 12px; }
+
+        /* Playback progress bar inside panel */
+        .rp-progress-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .rp-progress-time {
+            font-size: 11px;
+            color: #888;
+            font-variant-numeric: tabular-nums;
+            min-width: 36px;
+            text-align: center;
+        }
+
+        .rp-progress-track {
+            flex: 1;
+            height: 4px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 2px;
+            position: relative;
+            cursor: pointer;
+        }
+
+        .rp-progress-fill {
+            height: 100%;
+            background: #6366f1;
+            border-radius: 2px;
+            width: 100%;
+            transition: width .15s linear;
+        }
+
+        /* Status indicator */
+        .rp-status {
+            position: absolute;
+            bottom: 14px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 18;
+            display: none;
+            align-items: center;
+            gap: 6px;
+            background: rgba(99,102,241,0.18);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(99,102,241,0.3);
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 12px;
+            color: #a5b4fc;
+            font-weight: 600;
+        }
+
+        .rp-status.visible { display: flex; }
+
+        .rp-status-dot {
+            width: 6px; height: 6px;
+            border-radius: 50%;
+            background: #6366f1;
+            animation: statusPulse 1.2s ease-in-out infinite;
+        }
+
+        @keyframes statusPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+
+        /* Error toast */
+        .rp-toast {
+            position: absolute;
+            bottom: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 25;
+            background: rgba(30,30,30,0.95);
+            color: #fbbf24;
+            border: 1px solid rgba(251,191,36,0.3);
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            display: none;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .rp-toast.visible {
+            display: flex;
+            animation: toastIn .3s ease-out;
+        }
+
+        @keyframes toastIn {
+            from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+            to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+
+        /* ===== BOTTOM BAR ===== */
+        .bottom-bar {
+            position: fixed;
+            bottom: 0; left: 0; right: 0;
+            height: 80px;
+            background: rgba(15,15,19,0.94);
+            backdrop-filter: blur(12px);
+            border-top: 1px solid rgba(255,255,255,0.06);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            z-index: 100;
+        }
+
+        .bar-btn {
+            width: 48px; height: 48px;
+            border-radius: 14px;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all .2s;
+            position: relative;
+        }
+
+        .bar-btn svg { width: 22px; height: 22px; }
+
+        .bar-btn.mic {
+            background: rgba(255,255,255,0.08);
+            color: #fff;
+        }
+
+        .bar-btn.mic.off {
+            background: #dc2626;
+            color: #fff;
+        }
+
+        .bar-btn.cam {
+            background: rgba(255,255,255,0.08);
+            color: #fff;
+        }
+
+        .bar-btn.cam.off {
+            background: #dc2626;
+            color: #fff;
+        }
+
+        .bar-btn.leave {
+            background: #dc2626;
+            color: white;
+            border-radius: 14px;
+            padding: 0 24px;
+            width: auto;
+            font-size: 13px;
+            font-weight: 600;
+            gap: 6px;
+        }
+
+        .bar-btn.leave:hover { background: #ef4444; }
+
+        .bar-btn:hover { opacity: 0.85; }
+
+        /* ===== LOBBY / CONNECTING OVERLAY ===== */
+        .lobby-overlay {
+            position: fixed;
+            inset: 0;
+            background: #0f0f13;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 500;
+            gap: 16px;
+            transition: opacity .3s;
+        }
+
+        .lobby-overlay.hidden { display: none; }
+
+        .lobby-spinner {
+            width: 40px; height: 40px;
+            border: 3px solid rgba(255,255,255,0.1);
+            border-top-color: #6366f1;
+            border-radius: 50%;
+            animation: spin .8s linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .lobby-text {
+            color: #888;
+            font-size: 14px;
+        }
+
+        .lobby-error {
+            color: #f87171;
+            font-size: 13px;
+            display: none;
+        }
+
+        /* ===== SELF-VIEW PiP ===== */
+        .self-view {
+            position: absolute;
+            bottom: 16px;
+            right: 16px;
+            width: 180px;
+            aspect-ratio: 16 / 9;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #1a1a24;
+            border: 2px solid rgba(255,255,255,0.1);
+            z-index: 15;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+            cursor: grab;
+            transition: border-color .2s;
+        }
+
+        .self-view:hover { border-color: rgba(99,102,241,0.5); }
+
+        .self-view video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+            transform: scaleX(-1);
+        }
+
+        .self-view-label {
+            position: absolute;
+            bottom: 4px;
+            left: 6px;
+            font-size: 10px;
+            color: rgba(255,255,255,0.7);
+            background: rgba(0,0,0,0.5);
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
+
+        .self-view-muted {
+            position: absolute;
+            top: 6px;
+            right: 6px;
+            width: 20px;
+            height: 20px;
+            background: #dc2626;
+            border-radius: 50%;
+            display: none;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .self-view-muted.visible { display: flex; }
+
+        .self-view-muted svg { width: 12px; height: 12px; }
+
+        @media (max-width: 700px) {
+            .self-view { width: 120px; bottom: 10px; right: 10px; }
+        }
+
+        /* ===== RESPONSIVE ===== */
+        @media (max-width: 600px) {
+            .top-bar { padding: 0 12px; }
+            .meeting-code-badge { font-size: 12px; padding: 5px 10px; }
+            .rewind-playback-btn { font-size: 11px; padding: 6px 10px; }
+            .video-wrapper { border-radius: 10px; }
+            .rp-panel { min-width: 240px; padding: 12px 14px; }
+            .bottom-bar { height: 68px; gap: 8px; }
+            .bar-btn { width: 42px; height: 42px; border-radius: 12px; }
+        }
+    </style>
+</head>
+
+<body>
+    <!-- LOBBY OVERLAY -->
+    <div class="lobby-overlay" id="lobbyOverlay">
+        <div class="lobby-spinner"></div>
+        <div class="lobby-text" id="lobbyText">Setting up your meeting...</div>
+        <div class="lobby-error" id="lobbyError"></div>
+    </div>
+
+    <!-- TOP BAR -->
+    <div class="top-bar">
+        <div class="top-left">
+            <span class="top-logo">MeetFlow</span>
+            <span class="meeting-timer" id="meetingTimer">00:00</span>
+        </div>
+        <div class="top-center">
+            <div class="meeting-code-badge" id="meetingCodeBadge" style="display:none">
+                <span id="meetingCodeDisplay">---</span>
+                <button class="copy-btn" onclick="copyMeetingCode()" title="Copy meeting code">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <div class="top-right">
+            <span class="participants-badge" id="participantsBadge">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+                <span id="participantCount">1</span>
+            </span>
+            <button class="rewind-playback-btn" id="rpToggleBtn" onclick="toggleRPPanel()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                </svg>
+                Rewind &amp; Playback
+            </button>
+        </div>
+    </div>
+    <div class="copy-toast" id="copyToast">Copied!</div>
+
+    <!-- VIDEO AREA -->
+    <div class="video-area">
+        <div class="video-wrapper" id="videoWrapper">
+            <!-- Main view: shows the OTHER participant's video -->
+            <canvas id="remoteCanvas" style="display:none"></canvas>
+
+            <div class="no-video" id="noVideo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                </svg>
+                <span id="noVideoText">Starting camera...</span>
+            </div>
+
+            <div class="live-badge" id="liveBadge" style="display:none">LIVE</div>
+
+            <!-- SELF-VIEW PiP -->
+            <div class="self-view" id="selfView" style="display:none">
+                <video id="selfVideo" autoplay muted playsinline></video>
+                <span class="self-view-label">You</span>
+                <div class="self-view-muted" id="selfMutedIcon">
+                    <svg viewBox="0 0 24 24" fill="white"><path d="M3.63 3.63a.996.996 0 0 0 0 1.41L7.29 8.7 7 9H4v6h3l4 4V13.41l4.18 4.18c-.65.49-1.38.88-2.18 1.11v2.06c1.34-.3 2.57-.92 3.61-1.75l2.05 2.05c.39.39 1.02.39 1.41 0 .39-.39.39-1.02 0-1.41L5.05 3.63c-.39-.39-1.02-.39-1.42 0zM19 12c0 .82-.15 1.61-.41 2.34l1.53 1.53c.56-1.17.88-2.48.88-3.87 0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zm-7-8l-1.88 1.88L11 7.76zm4.5 8A4.5 4.5 0 0 0 14 7.97v1.79l2.48 2.48c.01-.08.02-.16.02-.24z"/></svg>
+                </div>
+            </div>
+
+            <!-- REWIND & PLAYBACK PANEL -->
+            <div class="rp-panel" id="rpPanel">
+                <div class="rp-panel-title">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                    </svg>
+                    Rewind &amp; Playback
+                </div>
+
+                <div>
+                    <div class="rp-dur-label">Rewind Duration</div>
+                    <div class="rp-dur-row" id="rpDurRow">
+                        <button class="rp-dur-btn" data-sec="5"  onclick="setRPDuration(5)">5s</button>
+                        <button class="rp-dur-btn sel" data-sec="10" onclick="setRPDuration(10)">10s</button>
+                        <button class="rp-dur-btn" data-sec="15" onclick="setRPDuration(15)">15s</button>
+                        <button class="rp-dur-btn" data-sec="20" onclick="setRPDuration(20)">20s</button>
+                        <button class="rp-dur-btn" data-sec="25" onclick="setRPDuration(25)">25s</button>
+                    </div>
+                </div>
+
+                <!-- Progress -->
+                <div class="rp-progress-row">
+                    <span class="rp-progress-time" id="rpTimeCurrent">0:00</span>
+                    <div class="rp-progress-track" id="rpProgressTrack" onclick="rpSeekClick(event)">
+                        <div class="rp-progress-fill" id="rpProgressFill"></div>
+                    </div>
+                    <span class="rp-progress-time" id="rpTimeDuration">0:00</span>
+                </div>
+
+                <!-- Transport -->
+                <div class="rp-transport">
+                    <button class="rp-transport-btn" onclick="rpRewind()" title="Rewind">
+                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
+                    </button>
+                    <button class="rp-transport-btn primary-transport" id="rpPlayPauseBtn" onclick="rpTogglePlayPause()" title="Play / Pause">
+                        <svg viewBox="0 0 24 24" fill="currentColor" id="rpPlayIcon"><path d="M8 5v14l11-7z"/></svg>
+                    </button>
+                    <button class="rp-transport-btn" onclick="rpForward()" title="Forward">
+                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+                    </button>
+                </div>
+
+                <button class="rp-jump-live" onclick="rpJumpLive()">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5"/></svg>
+                    Jump to Live
+                </button>
+            </div>
+
+            <!-- Status badge -->
+            <div class="rp-status" id="rpStatus">
+                <span class="rp-status-dot"></span>
+                <span id="rpStatusText">REWINDING</span>
+            </div>
+
+            <!-- Error toast -->
+            <div class="rp-toast" id="rpToast">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
+                <span id="rpToastMsg">Rewind unavailable</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- BOTTOM BAR -->
+    <div class="bottom-bar">
+        <button class="bar-btn mic" id="micBtn" onclick="toggleMic()" title="Toggle microphone">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="micIcon">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
+            </svg>
+        </button>
+        <button class="bar-btn cam" id="camBtn" onclick="toggleCam()" title="Toggle camera">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="camIcon">
+                <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+            </svg>
+        </button>
+        <button class="bar-btn leave" onclick="leaveMeeting()">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+            Leave
+        </button>
+    </div>
+
+    <script>
+        // ===================================================================
+        //  INIT — parse URL params
+        // ===================================================================
+        const params = new URLSearchParams(window.location.search);
+        const ROLE = params.get('role') || 'host'; // 'host' | 'client'
+        const JOIN_CODE = params.get('code') || null;
+
+        const ws = new WebSocket(`ws://${window.location.host}`);
+        const canvas = document.getElementById('remoteCanvas');
+        const ctx = canvas.getContext('2d');
+        const selfVideo = document.getElementById('selfVideo');
+
+        let localStream = null;
+        let myMeetingCode = null;
+        let myHostId = null;
+        let isStreaming = false;
+        let micOn = true;
+        let camOn = true;
+
+        // DVR / timeline state
+        let isLive = true;
+        let streamStartTime = null;
+        let streamDuration = 0;
+        let currentRelativeTime = 0;
+        let meetingStartDate = null;
+        let meetingTimerInterval = null;
+
+        // Rewind & Playback state
+        let rpOpen = false;
+        let rpDuration = 10;           // seconds
+        let rpIsRewinding = false;
+        let rpPlaybackId = null;
+        let rpIsPaused = false;
+
+        // Rolling buffer (local, never persisted)
+        const RP_BUF_MAX = 300;        // ~30 sec at 10 fps
+        let rpFrames = [];
+        let rpTs = [];
+        let rpPlayIdx = 0;
+
+        // Audio
+        let audioContext = null;
+        let audioProcessor = null;
+
+        // ===================================================================
+        //  WS EVENTS
+        // ===================================================================
+        ws.onopen = () => {
+            if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            if (ROLE === 'host') {
+                startAsHost();
+            } else {
+                joinAsClient();
+            }
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'meeting-created') {
+                myMeetingCode = data.meetingCode;
+                myHostId = data.hostId;
+                streamStartTime = Date.now();
+                meetingStartDate = Date.now();
+                startMeetingTimer();
+                hideLobby();
+                showMeetingCode(myMeetingCode);
+                showRemoteCanvas();  // Host also uses canvas for remote view
+                document.getElementById('liveBadge').style.display = 'block';
+                document.getElementById('noVideoText').textContent = 'Waiting for others to join...';
+                document.getElementById('noVideo').style.display = 'flex';
+                isStreaming = true;
+            }
+
+            else if (data.type === 'client-joined-meeting') {
+                myHostId = data.hostId;
+                myMeetingCode = data.meetingCode;
+                streamStartTime = data.streamStartTime || Date.now();
+                meetingStartDate = data.streamStartTime || Date.now();
+                startMeetingTimer();
+                hideLobby();
+                showMeetingCode(myMeetingCode);
+                showRemoteCanvas();
+                document.getElementById('liveBadge').style.display = 'block';
+                if (data.streamInfo) {
+                    streamDuration = data.streamInfo.duration || 0;
+                }
+            }
+
+            else if (data.type === 'video-frame') {
+                // Hide "waiting" placeholder when first remote frame arrives
+                const nv = document.getElementById('noVideo');
+                if (nv.style.display !== 'none') nv.style.display = 'none';
+
+                // Feed rewind buffer (always, even while rewinding)
+                if (data.frame && data.timestamp) {
+                    pushRP(data.frame, data.timestamp);
+                }
+                if (isLive && !rpIsRewinding) {
+                    displayFrame(data.frame, data.timestamp);
+                    if (streamStartTime) {
+                        currentRelativeTime = data.timestamp - streamStartTime;
+                        streamDuration = currentRelativeTime;
+                    }
+                }
+            }
+
+            else if (data.type === 'audio-chunk') {
+                if (isLive && !rpIsRewinding) {
+                    playAudioChunk(data.audio);
+                }
+            }
+
+            else if (data.type === 'participant-count') {
+                document.getElementById('participantCount').textContent = data.count || 1;
+            }
+
+            else if (data.type === 'error') {
+                showLobbyError(data.message);
+            }
+
+            else if (data.type === 'dvr-buffer-init') {
+                if (data.streamStartTime) {
+                    streamStartTime = data.streamStartTime;
+                    streamDuration = data.streamDuration || 0;
+                }
+            }
+
+            else if (data.type === 'seek-frame') {
+                displayFrame(data.frame, data.timestamp);
+                currentRelativeTime = data.relativeTime;
+            }
+        };
+
+        ws.onerror = () => { showLobbyError('Connection error'); };
+
+        // ===================================================================
+        //  SHARED: Start local camera / mic for ALL participants
+        // ===================================================================
+        async function startLocalMedia() {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: true
+                });
+
+                // Show self-view PiP
+                selfVideo.srcObject = localStream;
+                document.getElementById('selfView').style.display = 'block';
+
+                initAudioCapture();
+                isStreaming = true;
+                captureAndSendFrames();
+            } catch (err) {
+                console.warn('Camera/mic not available:', err);
+                // Meeting can still continue without local media
+            }
+        }
+
+        // ===================================================================
+        //  HOST FLOW
+        // ===================================================================
+        async function startAsHost() {
+            document.getElementById('lobbyText').textContent = 'Starting camera...';
+            try {
+                await startLocalMedia();
+                ws.send(JSON.stringify({ type: 'create-meeting' }));
+            } catch (err) {
+                showLobbyError('Camera / mic access denied. Please allow permissions and reload.');
+            }
+        }
+
+        // ===================================================================
+        //  CLIENT FLOW
+        // ===================================================================
+        async function joinAsClient() {
+            if (!JOIN_CODE) {
+                showLobbyError('No meeting code provided.');
+                return;
+            }
+            document.getElementById('lobbyText').textContent = 'Joining meeting ' + JOIN_CODE + '...';
+
+            // Start own camera/mic so client can participate
+            await startLocalMedia();
+
+            ws.send(JSON.stringify({ type: 'join-meeting', meetingCode: JOIN_CODE }));
+        }
+
+        function showRemoteCanvas() {
+            canvas.style.display = 'block';
+            document.getElementById('noVideo').style.display = 'none';
+            resizeCanvas();
+        }
+
+        function resizeCanvas() {
+            const wrap = document.getElementById('videoWrapper');
+            canvas.width = wrap.clientWidth;
+            canvas.height = wrap.clientHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+
+        // ===================================================================
+        //  STREAMING HELPERS
+        // ===================================================================
+        function initAudioCapture() {
+            try {
+                if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    const sourceNode = audioContext.createMediaStreamSource(localStream);
+                    audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+                    sourceNode.connect(audioProcessor);
+                    audioProcessor.connect(audioContext.destination);
+                    audioProcessor.onaudioprocess = (e) => {
+                        if (!micOn) return; // don't send when muted
+                        const ad = e.inputBuffer.getChannelData(0);
+                        const ab = btoa(String.fromCharCode.apply(null, new Uint8Array(new Float32Array(ad).buffer)));
+                        ws.send(JSON.stringify({ type: 'audio-chunk', audio: ab, timestamp: Date.now() }));
+                    };
+                }
+            } catch (err) { console.error('Audio init error', err); }
+        }
+
+        async function captureAndSendFrames() {
+            const captureCanvas = document.createElement('canvas');
+            const captureCtx = captureCanvas.getContext('2d');
+            const video = selfVideo;
+            await video.play();
+
+            const sendFrame = () => {
+                if (!isStreaming && !localStream) return;
+
+                try {
+                    const track = localStream?.getVideoTracks()?.[0];
+                    const s = track ? track.getSettings() : {};
+                    const w = s.width || video.videoWidth || 640;
+                    const h = s.height || video.videoHeight || 480;
+                    if (captureCanvas.width !== w || captureCanvas.height !== h) {
+                        captureCanvas.width = w;
+                        captureCanvas.height = h;
+                    }
+                    captureCtx.drawImage(video, 0, 0, w, h);
+                    const frameData = captureCanvas.toDataURL('image/jpeg', 0.7);
+                    const ts = Date.now();
+
+                    // Feed local rewind buffer (own frames for host self-view, not for rewind)
+                    // Rewind buffer is fed from RECEIVED frames (ws.onmessage)
+
+                    ws.send(JSON.stringify({ type: 'video-frame', frame: frameData, timestamp: ts }));
+                } catch (err) { console.error('Frame error', err); }
+
+                setTimeout(sendFrame, 100);
+            };
+            sendFrame();
+        }
+
+        function displayFrame(frameData, timestamp) {
+            const img = new Image();
+            img.onload = () => {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                const ia = img.width / img.height;
+                const ca = canvas.width / canvas.height;
+                let dw, dh, x, y;
+                if (ia > ca) { dw = canvas.width; dh = canvas.width / ia; x = 0; y = (canvas.height - dh) / 2; }
+                else { dh = canvas.height; dw = canvas.height * ia; x = (canvas.width - dw) / 2; y = 0; }
+                ctx.drawImage(img, x, y, dw, dh);
+            };
+            img.src = frameData;
+        }
+
+        function playAudioChunk(ab64) {
+            if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            try {
+                const bs = atob(ab64);
+                const bytes = new Uint8Array(bs.length);
+                for (let i = 0; i < bs.length; i++) bytes[i] = bs.charCodeAt(i);
+                const f32 = new Float32Array(bytes.buffer);
+                const buf = audioContext.createBuffer(1, f32.length, audioContext.sampleRate);
+                buf.getChannelData(0).set(f32);
+                const src = audioContext.createBufferSource();
+                src.buffer = buf;
+                src.connect(audioContext.destination);
+                src.start(0);
+            } catch (err) {}
+        }
+
+        // ===================================================================
+        //  MEETING CONTROLS
+        // ===================================================================
+        function toggleMic() {
+            if (!localStream) {
+                showRPToast('Mic not available — no camera/mic permission');
+                return;
+            }
+            micOn = !micOn;
+            localStream.getAudioTracks().forEach(t => t.enabled = micOn);
+            document.getElementById('micBtn').classList.toggle('off', !micOn);
+            document.getElementById('selfMutedIcon').classList.toggle('visible', !micOn);
+        }
+
+        function toggleCam() {
+            if (!localStream) {
+                showRPToast('Camera not available — no camera/mic permission');
+                return;
+            }
+            camOn = !camOn;
+            localStream.getVideoTracks().forEach(t => t.enabled = camOn);
+            document.getElementById('camBtn').classList.toggle('off', !camOn);
+        }
+
+        function leaveMeeting() {
+            if (localStream) localStream.getTracks().forEach(t => t.stop());
+            if (audioProcessor) audioProcessor.disconnect();
+            if (audioContext) audioContext.close();
+            ws.close();
+            window.location.href = 'index.html';
+        }
+
+        // ===================================================================
+        //  MEETING CODE / TIMER
+        // ===================================================================
+        function showMeetingCode(code) {
+            document.getElementById('meetingCodeDisplay').textContent = code;
+            document.getElementById('meetingCodeBadge').style.display = 'flex';
+        }
+
+        function copyMeetingCode() {
+            const code = document.getElementById('meetingCodeDisplay').textContent;
+            navigator.clipboard.writeText(code).then(() => {
+                const toast = document.getElementById('copyToast');
+                toast.style.display = 'block';
+                setTimeout(() => { toast.style.display = 'none'; }, 1500);
+            });
+        }
+
+        function startMeetingTimer() {
+            if (meetingTimerInterval) clearInterval(meetingTimerInterval);
+            meetingTimerInterval = setInterval(() => {
+                const elapsed = Date.now() - meetingStartDate;
+                document.getElementById('meetingTimer').textContent = fmtTime(elapsed);
+            }, 1000);
+        }
+
+        // ===================================================================
+        //  LOBBY
+        // ===================================================================
+        function hideLobby() {
+            document.getElementById('lobbyOverlay').classList.add('hidden');
+        }
+
+        function showLobbyError(msg) {
+            document.getElementById('lobbyError').textContent = msg;
+            document.getElementById('lobbyError').style.display = 'block';
+            document.getElementById('lobbyText').style.display = 'none';
+            // After 3s redirect home
+            setTimeout(() => { window.location.href = 'index.html'; }, 4000);
+        }
+
+        // ===================================================================
+        //  REWIND & PLAYBACK — Buffer
+        // ===================================================================
+        function pushRP(frame, ts) {
+            rpFrames.push(frame);
+            rpTs.push(ts);
+            if (rpFrames.length > RP_BUF_MAX) { rpFrames.shift(); rpTs.shift(); }
+        }
+
+        function findRPIdx(targetTs) {
+            if (rpTs.length === 0) return -1;
+            let best = 0, bd = Math.abs(rpTs[0] - targetTs);
+            for (let i = 1; i < rpTs.length; i++) {
+                const d = Math.abs(rpTs[i] - targetTs);
+                if (d < bd) { bd = d; best = i; }
+            }
+            return best;
+        }
+
+        // ===================================================================
+        //  REWIND & PLAYBACK — UI
+        // ===================================================================
+        function toggleRPPanel() {
+            rpOpen = !rpOpen;
+            document.getElementById('rpPanel').classList.toggle('visible', rpOpen);
+            document.getElementById('rpToggleBtn').classList.toggle('active', rpOpen);
+        }
+
+        function setRPDuration(sec) {
+            rpDuration = sec;
+            document.querySelectorAll('.rp-dur-btn').forEach(b => b.classList.toggle('sel', parseInt(b.dataset.sec) === sec));
+        }
+
+        // ===== TRANSPORT CONTROLS =====
+        function rpRewind() {
+            if (rpFrames.length === 0) { showRPToast('No buffered content to rewind'); return; }
+
+            cancelRP();
+            const targetTs = Date.now() - (rpDuration * 1000);
+            const idx = findRPIdx(targetTs);
+            if (idx === -1) { showRPToast('Rewind buffer unavailable'); return; }
+
+            isLive = false;
+            rpIsRewinding = true;
+            rpIsPaused = false;
+            rpPlayIdx = idx;
+
+            updateLiveBadge();
+            document.getElementById('rpStatus').classList.add('visible');
+            document.getElementById('rpStatusText').textContent = 'REWINDING';
+            setPlayPauseIcon(true); // show pause
+
+            // Show rewind on the main canvas
+            canvas.style.display = 'block';
+            resizeCanvas();
+
+            displayFrame(rpFrames[idx], rpTs[idx]);
+            rpPlaybackId = setInterval(rpTick, 100);
+        }
+
+        function rpForward() {
+            if (!rpIsRewinding) return;
+            // Skip forward 5 sec
+            const target = rpTs[rpPlayIdx] + 5000;
+            const idx = findRPIdx(target);
+            if (idx >= rpFrames.length - 1) { rpJumpLive(); return; }
+            rpPlayIdx = idx;
+            displayFrame(rpFrames[rpPlayIdx], rpTs[rpPlayIdx]);
+            updateRPProgress();
+        }
+
+        function rpTogglePlayPause() {
+            if (!rpIsRewinding) {
+                // Start rewind from current rpDuration
+                rpRewind();
+                return;
+            }
+            rpIsPaused = !rpIsPaused;
+            setPlayPauseIcon(!rpIsPaused);
+            document.getElementById('rpStatusText').textContent = rpIsPaused ? 'PAUSED' : 'PLAYING';
+        }
+
+        function rpJumpLive() {
+            cancelRP();
+            rpIsRewinding = false;
+            rpIsPaused = false;
+            isLive = true;
+
+            document.getElementById('rpStatus').classList.remove('visible');
+            updateLiveBadge();
+            setPlayPauseIcon(false);
+
+            // Canvas stays visible — it shows received remote frames
+        }
+
+        function rpTick() {
+            if (rpIsPaused) return;
+            rpPlayIdx++;
+            if (rpPlayIdx >= rpFrames.length) { rpJumpLive(); return; }
+            displayFrame(rpFrames[rpPlayIdx], rpTs[rpPlayIdx]);
+            updateRPProgress();
+        }
+
+        function cancelRP() {
+            if (rpPlaybackId) { clearInterval(rpPlaybackId); rpPlaybackId = null; }
+        }
+
+        function rpSeekClick(event) {
+            if (rpFrames.length === 0) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const pct = (event.clientX - rect.left) / rect.width;
+            rpPlayIdx = Math.floor(pct * (rpFrames.length - 1));
+            if (rpPlayIdx < 0) rpPlayIdx = 0;
+            displayFrame(rpFrames[rpPlayIdx], rpTs[rpPlayIdx]);
+            updateRPProgress();
+
+            if (!rpIsRewinding) {
+                isLive = false;
+                rpIsRewinding = true;
+                rpIsPaused = true;
+                updateLiveBadge();
+                document.getElementById('rpStatus').classList.add('visible');
+                document.getElementById('rpStatusText').textContent = 'PAUSED';
+                setPlayPauseIcon(false);
+                canvas.style.display = 'block';
+                resizeCanvas();
+            }
+        }
+
+        function updateRPProgress() {
+            if (rpFrames.length < 2) return;
+            const pct = (rpPlayIdx / (rpFrames.length - 1)) * 100;
+            document.getElementById('rpProgressFill').style.width = pct + '%';
+
+            const elapsed = rpTs[rpPlayIdx] - rpTs[0];
+            const total = rpTs[rpFrames.length - 1] - rpTs[0];
+            document.getElementById('rpTimeCurrent').textContent = fmtTime(elapsed);
+            document.getElementById('rpTimeDuration').textContent = fmtTime(total);
+        }
+
+        function setPlayPauseIcon(isPlaying) {
+            const btn = document.getElementById('rpPlayPauseBtn');
+            if (isPlaying) {
+                btn.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+            } else {
+                btn.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+            }
+        }
+
+        function updateLiveBadge() {
+            const b = document.getElementById('liveBadge');
+            if (isLive) { b.textContent = 'LIVE'; b.className = 'live-badge'; }
+            else { b.textContent = 'PLAYBACK'; b.className = 'live-badge dvr-mode'; }
+        }
+
+        // ===================================================================
+        //  REWIND FAILURE HANDLING
+        // ===================================================================
+        function handleRPFailure() {
+            cancelRP();
+            rpIsRewinding = false;
+            rpIsPaused = false;
+            isLive = true;
+            document.getElementById('rpStatus').classList.remove('visible');
+            updateLiveBadge();
+            showRPToast('Rewind unavailable — buffer error. Meeting continues.');
+        }
+
+        let rpToastTimer = null;
+        function showRPToast(msg) {
+            const t = document.getElementById('rpToast');
+            document.getElementById('rpToastMsg').textContent = msg;
+            t.classList.add('visible');
+            if (rpToastTimer) clearTimeout(rpToastTimer);
+            rpToastTimer = setTimeout(() => t.classList.remove('visible'), 3500);
+        }
+
+        // ===================================================================
+        //  UTILITY
+        // ===================================================================
+        function fmtTime(ms) {
+            const s = Math.floor(ms / 1000);
+            const m = Math.floor(s / 60);
+            const h = Math.floor(m / 60);
+            if (h > 0) return `${h}:${String(m % 60).padStart(2,'0')}:${String(s % 60).padStart(2,'0')}`;
+            return `${m}:${String(s % 60).padStart(2,'0')}`;
+        }
+    </script>
+</body>
+
+</html>

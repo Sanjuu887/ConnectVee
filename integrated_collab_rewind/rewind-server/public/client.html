@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC Meeting - Client</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            max-width: 1200px;
+            width: 100%;
+            padding: 30px;
+        }
+
+        h1 {
+            color: #333;
+            margin-bottom: 30px;
+            text-align: center;
+        }
+
+        .main-video-container {
+            background: #000;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            overflow: hidden;
+            aspect-ratio: 16 / 9;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .mode-badge {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-weight: bold;
+            font-size: 12px;
+            z-index: 10;
+        }
+
+        .mode-badge.live {
+            background: #4caf50;
+            color: white;
+        }
+
+        .mode-badge.dvr {
+            background: #ff9800;
+            color: white;
+        }
+
+        .status {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+            border-left: 4px solid #667eea;
+        }
+
+        .status-item {
+            margin: 8px 0;
+            font-size: 14px;
+            color: #555;
+        }
+
+        .status-item strong {
+            color: #333;
+        }
+
+        .controls-section {
+            margin-bottom: 30px;
+        }
+
+        .control-group {
+            margin-bottom: 20px;
+        }
+
+        .control-group label {
+            display: block;
+            margin-bottom: 10px;
+            font-weight: bold;
+            color: #333;
+            font-size: 14px;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        input[type="text"] {
+            flex: 1;
+            min-width: 200px;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            height: 8px;
+            border-radius: 5px;
+            outline: none;
+            -webkit-appearance: none;
+            appearance: none;
+            background: linear-gradient(to right, #667eea 0%, #667eea var(--value), #ddd var(--value), #ddd 100%);
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #667eea;
+            cursor: pointer;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+        }
+
+        input[type="range"]::-moz-range-thumb {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #667eea;
+            cursor: pointer;
+            border: none;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+        }
+
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        button.primary {
+            background: #667eea;
+            color: white;
+        }
+
+        button.primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        button.secondary {
+            background: #f0f0f0;
+            color: #333;
+            border: 1px solid #ddd;
+        }
+
+        button.secondary:hover {
+            background: #e0e0e0;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .timeline {
+            background: #f9f9f9;
+            border-radius: 5px;
+            padding: 15px;
+            margin-top: 15px;
+            display: none;
+        }
+
+        .timeline.active {
+            display: block;
+        }
+
+        .timeline-item {
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 10px;
+        }
+
+        .info-box {
+            background: #e3f2fd;
+            border-left: 4px solid #2196F3;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 20px;
+            font-size: 14px;
+            color: #1565c0;
+            line-height: 1.6;
+        }
+
+        .indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .indicator.active {
+            background: #4caf50;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+
+        .indicator.inactive {
+            background: #ccc;
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.5;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 20px;
+            }
+
+            input[type="text"] {
+                min-width: 150px;
+                font-size: 13px;
+            }
+
+            button {
+                font-size: 13px;
+                padding: 8px 16px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h1>👁️ Meeting Platform - Client</h1>
+
+        <div class="main-video-container">
+            <canvas id="remoteVideo"></canvas>
+            <div class="mode-badge live" id="modeBadge">LIVE</div>
+        </div>
+
+        <div class="status">
+            <div class="status-item">
+                <span class="indicator inactive" id="statusIndicator"></span>
+                <strong>Status:</strong> <span id="statusText">Not connected</span>
+            </div>
+            <div class="status-item" id="hostIdDisplay" style="display: none;">
+                <strong>Connected to Host:</strong> <span id="connectedHostId"></span>
+            </div>
+            <div class="status-item" id="bufferSizeDisplay" style="display: none;">
+                <strong>DVR Buffer:</strong> <span id="bufferSize">0</span> frames available
+            </div>
+        </div>
+
+        <div class="controls-section">
+            <div class="control-group">
+                <label>Connect to Host</label>
+                <div class="input-group">
+                    <input type="text" id="hostIdInput" placeholder="Enter Host ID">
+                    <button class="primary" onclick="connectToHost()">Connect</button>
+                </div>
+            </div>
+
+            <div id="dvrControls" style="display: none;">
+                <div class="control-group">
+                    <label>📊 Stream Timeline (YouTube-Style DVR)</label>
+                    <input type="range" id="seekSlider" min="0" max="100" value="100" oninput="handleTimelineSeek()">
+                    <div class="timeline active" id="timeline">
+                        <div class="timeline-item">
+                            <strong>Stream Duration:</strong> <span id="durationDisplay">00:00</span>
+                        </div>
+                        <div class="timeline-item" id="currentTimeDisplay">
+                            Current: Live (00:00)
+                        </div>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <div class="input-group">
+                        <button class="secondary" onclick="rewindToStart()">⏪ Start of Stream</button>
+                        <button class="secondary" id="playPauseBtn" onclick="togglePlayPause()">▶️ Play</button>
+                        <button class="primary" onclick="resumeLive()">📡 Back to Live</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="info-box">
+            <strong>📌 Client Features:</strong><br>
+            1. Enter a Host ID and click "Connect" to join a stream<br>
+            2. Watch the live stream in real-time<br>
+            3. Use the timeline slider to rewind and watch previous segments<br>
+            4. Click "Back to Live" to resume watching the current broadcast
+        </div>
+    </div>
+
+    <script>
+        const ws = new WebSocket(`ws://${window.location.host}`);
+        const canvas = document.getElementById('remoteVideo');
+        const ctx = canvas.getContext('2d');
+        let connectedHostId = null;
+        let isLive = true;
+        let streamStartTime = null;
+        let streamDuration = 0;
+        let currentRelativeTime = 0; // Time relative to stream start
+        let isPlayingDVR = false;
+        let playbackFrameId = null;
+        let liveUpdateInterval = null;
+        let audioContext = null;
+        let audioQueue = [];
+        let lastPlaybackTime = 0;
+
+        // Resize canvas on window resize
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        ws.onopen = () => {
+            console.log('Connected to server');
+            updateStatus('Ready to connect', false);
+            // Initialize audio context for playback
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'client-joined') {
+                connectedHostId = data.hostId;
+                if (data.streamInfo) {
+                    streamStartTime = data.streamInfo.streamStartTime;
+                    streamDuration = data.streamInfo.duration;
+                    updateTimelineUI();
+                }
+                updateUI();
+                updateStatus('Connected to host', true);
+                document.getElementById('connectedHostId').textContent = connectedHostId;
+                document.getElementById('hostIdDisplay').style.display = 'block';
+
+                // Update stream duration periodically
+                if (liveUpdateInterval) clearInterval(liveUpdateInterval);
+                liveUpdateInterval = setInterval(() => {
+                    if (isLive && streamStartTime) {
+                        streamDuration = Date.now() - streamStartTime;
+                        updateTimelineUI();
+                    }
+                }, 1000);
+
+                console.log('Joined host:', connectedHostId);
+            }
+
+            else if (data.type === 'video-frame') {
+                if (isLive) {
+                    displayFrame(data.frame, data.timestamp);
+                    if (streamStartTime) {
+                        currentRelativeTime = data.timestamp - streamStartTime;
+                        streamDuration = currentRelativeTime;
+                        updateTimelineUI();
+                    }
+                }
+            }
+
+            else if (data.type === 'audio-chunk') {
+                // Queue audio for playback
+                audioQueue.push({
+                    audio: data.audio,
+                    timestamp: data.timestamp
+                });
+                playAudioChunk(data.audio);
+            }
+
+            else if (data.type === 'dvr-buffer-init') {
+                if (data.streamStartTime) {
+                    streamStartTime = data.streamStartTime;
+                    streamDuration = data.streamDuration || 0;
+                    updateTimelineUI();
+                }
+
+                // Load buffered audio chunks
+                if (data.audioChunks && data.audioChunks.length > 0) {
+                    audioQueue = [];
+                    for (let i = 0; i < data.audioChunks.length; i++) {
+                        audioQueue.push({
+                            audio: data.audioChunks[i],
+                            timestamp: data.audioTimestamps[i]
+                        });
+                    }
+                }
+                console.log('DVR buffer initialized, duration:', streamDuration + 'ms, audio chunks:', data.audioChunks ? data.audioChunks.length : 0);
+            }
+
+            else if (data.type === 'seek-frame') {
+                displayFrame(data.frame, data.timestamp);
+                currentRelativeTime = data.relativeTime;
+                updateTimelineUI();
+                console.log('Seeked to:', formatTime(data.relativeTime));
+            }
+
+            else if (data.type === 'stream-info') {
+                if (data.streamInfo) {
+                    streamStartTime = data.streamInfo.streamStartTime;
+                    streamDuration = data.streamInfo.duration;
+                    updateTimelineUI();
+                }
+            }
+
+            else if (data.type === 'error') {
+                updateStatus('Error: ' + data.message, false);
+                alert('Error: ' + data.message);
+            }
+
+            else if (data.type === 'live-resumed') {
+                isLive = true;
+                stopDVRPlayback();
+                updateUI();
+                updateStatus('Back to Live', true);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            updateStatus('Connection error', false);
+        };
+
+        function playAudioChunk(audioBase64) {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            try {
+                // Decode base64 to binary
+                const binaryString = atob(audioBase64);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+
+                // Convert to Float32Array
+                const float32Array = new Float32Array(bytes.buffer);
+
+                // Create audio buffer
+                const audioBuffer = audioContext.createBuffer(1, float32Array.length, audioContext.sampleRate);
+                const channelData = audioBuffer.getChannelData(0);
+                channelData.set(float32Array);
+
+                // Play audio
+                const audioSource = audioContext.createBufferSource();
+                audioSource.buffer = audioBuffer;
+                audioSource.connect(audioContext.destination);
+                audioSource.start(0);
+            } catch (error) {
+                console.error('Error playing audio chunk:', error);
+            }
+        }
+
+        function playAudioFromQueue(relativeTime) {
+            if (!audioQueue || audioQueue.length === 0) {
+                return;
+            }
+
+            // Find audio chunks closest to the current relative time
+            const targetTime = streamStartTime + relativeTime;
+
+            for (let i = 0; i < audioQueue.length; i++) {
+                const chunk = audioQueue[i];
+                // Play audio chunks that are at or near the current playback time
+                if (chunk.timestamp >= targetTime - 200 && chunk.timestamp <= targetTime + 200) {
+                    playAudioChunk(chunk.audio);
+                    break;
+                }
+            }
+        }
+
+        function connectToHost() {
+            const hostId = document.getElementById('hostIdInput').value.trim();
+            if (!hostId) {
+                alert('Please enter a Host ID');
+                return;
+            }
+
+            ws.send(JSON.stringify({
+                type: 'client-join',
+                hostId: hostId
+            }));
+        }
+
+        function displayFrame(frameData, timestamp) {
+            const img = new Image();
+            img.onload = () => {
+                // Clear canvas with black background
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Calculate dimensions maintaining aspect ratio
+                const imgAspect = img.width / img.height;
+                const canvasAspect = canvas.width / canvas.height;
+                let drawWidth, drawHeight, x, y;
+
+                if (imgAspect > canvasAspect) {
+                    drawWidth = canvas.width;
+                    drawHeight = canvas.width / imgAspect;
+                    x = 0;
+                    y = (canvas.height - drawHeight) / 2;
+                } else {
+                    drawHeight = canvas.height;
+                    drawWidth = canvas.height * imgAspect;
+                    x = (canvas.width - drawWidth) / 2;
+                    y = 0;
+                }
+
+                // Draw image on canvas
+                ctx.drawImage(img, x, y, drawWidth, drawHeight);
+
+                // Draw frame info overlay in DVR mode
+                if (!isLive) {
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                    ctx.fillRect(10, canvas.height - 40, 250, 35);
+                    ctx.fillStyle = '#FFF';
+                    ctx.font = '12px Arial';
+                    const timeStr = formatTime(currentRelativeTime);
+                    ctx.fillText(`DVR: ${timeStr}`, 15, canvas.height - 20);
+                }
+            };
+            img.src = frameData;
+        }
+
+        function handleTimelineSeek() {
+            const slider = document.getElementById('seekSlider');
+            const seekPercent = slider.value / 100;
+
+            if (!streamStartTime || streamDuration === 0) {
+                slider.value = 100;
+                return;
+            }
+
+            // Stop any playback
+            stopDVRPlayback();
+
+            if (seekPercent === 1) {
+                // At the end (100%), go live
+                isLive = true;
+                currentRelativeTime = streamDuration;
+                updateUI();
+                updateStatus('Live', true);
+            } else {
+                // Seek to specific time
+                isLive = false;
+                currentRelativeTime = Math.floor(seekPercent * streamDuration);
+
+                // Request frame from server at this time
+                ws.send(JSON.stringify({
+                    type: 'seek-to-time',
+                    relativeTime: currentRelativeTime
+                }));
+
+                // Start auto-playback from this position
+                lastPlaybackTime = Date.now();
+                isPlayingDVR = true;
+                playbackFrameId = setTimeout(continueDVRPlayback, 100);
+
+                updateUI();
+                updateStatus('Playing from seek position...', true);
+            }
+
+            updateTimelineUI();
+        }
+
+        function continueDVRPlayback() {
+            if (!isPlayingDVR || isLive) {
+                return;
+            }
+
+            const now = Date.now();
+            const elapsed = now - lastPlaybackTime;
+            currentRelativeTime += elapsed;
+            lastPlaybackTime = now;
+
+            // Check if we've reached the end
+            if (currentRelativeTime >= streamDuration) {
+                currentRelativeTime = streamDuration;
+                isPlayingDVR = false;
+                updateStatus('End of stream', true);
+                updateTimelineUI();
+                return;
+            }
+
+            // Request next frame from server
+            ws.send(JSON.stringify({
+                type: 'seek-to-time',
+                relativeTime: Math.floor(currentRelativeTime)
+            }));
+
+            // Play audio from the queue if available
+            playAudioFromQueue(currentRelativeTime);
+
+            updateTimelineUI();
+
+            // Continue playback
+            playbackFrameId = setTimeout(continueDVRPlayback, 100);
+        }
+
+        function rewindToStart() {
+            if (!streamStartTime) {
+                alert('Stream not initialized');
+                return;
+            }
+
+            stopDVRPlayback();
+            isLive = false;
+            currentRelativeTime = 0;
+
+            // Request first frame
+            ws.send(JSON.stringify({
+                type: 'seek-to-time',
+                relativeTime: 0
+            }));
+
+            document.getElementById('seekSlider').value = 0;
+            updateUI();
+            updateStatus('At start of stream', true);
+        }
+
+        function stopDVRPlayback() {
+            isPlayingDVR = false;
+            if (playbackFrameId) {
+                clearTimeout(playbackFrameId);
+                playbackFrameId = null;
+            }
+        }
+
+        function resumeLive() {
+            isLive = true;
+            stopDVRPlayback();
+
+            ws.send(JSON.stringify({
+                type: 'switch-to-live'
+            }));
+
+            document.getElementById('seekSlider').value = 100;
+            updateUI();
+            updateStatus('Live Stream', true);
+        }
+
+        function updateUI() {
+            const dvrControls = document.getElementById('dvrControls');
+            const modeBadge = document.getElementById('modeBadge');
+
+            if (connectedHostId) {
+                dvrControls.style.display = 'block';
+
+                if (isLive) {
+                    modeBadge.textContent = 'LIVE';
+                    modeBadge.className = 'mode-badge live';
+                    document.getElementById('seekSlider').value = 100;
+                } else {
+                    modeBadge.textContent = 'DVR';
+                    modeBadge.className = 'mode-badge dvr';
+                }
+            } else {
+                dvrControls.style.display = 'none';
+            }
+        }
+
+        function updateTimelineUI() {
+            if (!streamStartTime) return;
+
+            const slider = document.getElementById('seekSlider');
+            const durationDisplay = document.getElementById('durationDisplay');
+            const currentDisplay = document.getElementById('currentTimeDisplay');
+
+            // Update duration display
+            durationDisplay.textContent = formatTime(streamDuration);
+
+            if (isLive) {
+                // In live mode
+                slider.value = 100;
+                currentDisplay.textContent = `Current: Live (${formatTime(streamDuration)})`;
+            } else {
+                // In DVR mode
+                const percent = (currentRelativeTime / streamDuration) * 100;
+                slider.value = Math.min(percent, 100);
+                currentDisplay.textContent = `Current: ${formatTime(currentRelativeTime)} / ${formatTime(streamDuration)}`;
+            }
+        }
+
+        function formatTime(milliseconds) {
+            const totalSeconds = Math.floor(milliseconds / 1000);
+            const hours = Math.floor(totalSeconds / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = totalSeconds % 60;
+
+            if (hours > 0) {
+                return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+            }
+            return `${minutes}:${String(seconds).padStart(2, '0')}`;
+        }
+
+        function updateStatus(text, isActive) {
+            document.getElementById('statusText').textContent = text;
+            const indicator = document.getElementById('statusIndicator');
+            if (isActive) {
+                indicator.classList.remove('inactive');
+                indicator.classList.add('active');
+            } else {
+                indicator.classList.remove('active');
+                indicator.classList.add('inactive');
+            }
+        }
+
+        function togglePlayPause() {
+            const btn = document.getElementById('playPauseBtn');
+
+            if (isPlayingDVR) {
+                // Pause
+                stopDVRPlayback();
+                btn.textContent = '▶️ Play';
+                updateStatus('Paused', true);
+            } else {
+                // Play
+                if (!streamStartTime) {
+                    alert('Stream not initialized');
+                    return;
+                }
+                isLive = false;
+                isPlayingDVR = true;
+                lastPlaybackTime = Date.now();
+                btn.textContent = '⏸️ Pause';
+                updateStatus('Playing...', true);
+                updateUI();
+                playbackFrameId = setTimeout(continueDVRPlayback, 100);
+            }
+        }
+    </script>
+</body>
+
+</html>

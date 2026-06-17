@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC Meeting - Host</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            max-width: 1000px;
+            width: 100%;
+            padding: 30px;
+        }
+
+        h1 {
+            color: #333;
+            margin-bottom: 30px;
+            text-align: center;
+        }
+
+        .video-container {
+            background: #000;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            overflow: hidden;
+            aspect-ratio: 16 / 9;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 30px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            flex: 1;
+            min-width: 150px;
+            padding: 12px 20px;
+            border: none;
+            border-radius: 5px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        button.primary {
+            background: #667eea;
+            color: white;
+        }
+
+        button.primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        button.danger {
+            background: #ff6b6b;
+            color: white;
+        }
+
+        button.danger:hover {
+            background: #ee5a52;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(255, 107, 107, 0.4);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .status {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+            border-left: 4px solid #667eea;
+        }
+
+        .status-item {
+            margin: 8px 0;
+            font-size: 14px;
+            color: #555;
+        }
+
+        .status-item strong {
+            color: #333;
+        }
+
+        .info-box {
+            background: #e3f2fd;
+            border-left: 4px solid #2196F3;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 20px;
+            font-size: 14px;
+            color: #1565c0;
+        }
+
+        .indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .indicator.active {
+            background: #4caf50;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+
+        .indicator.inactive {
+            background: #ccc;
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.5;
+            }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 20px;
+            }
+
+            button {
+                min-width: 120px;
+                padding: 10px 15px;
+                font-size: 13px;
+            }
+
+            .controls {
+                gap: 8px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h1>🎥 Meeting Platform - Host</h1>
+
+        <div class="video-container">
+            <video id="localVideo" autoplay muted playsinline></video>
+        </div>
+
+        <div class="status">
+            <div class="status-item">
+                <span class="indicator inactive" id="statusIndicator"></span>
+                <strong>Status:</strong> <span id="statusText">Not connected</span>
+            </div>
+            <div class="status-item" id="hostIdDisplay" style="display: none;">
+                <strong>Host ID:</strong> <span id="hostId"></span>
+            </div>
+            <div class="status-item" id="clientCountDisplay" style="display: none;">
+                <strong>Connected Clients:</strong> <span id="clientCount">0</span>
+            </div>
+        </div>
+
+        <div class="controls">
+            <button class="primary" id="startBtn" onclick="startStreaming()">Start Streaming</button>
+            <button class="danger" id="stopBtn" onclick="stopStreaming()" disabled>Stop Streaming</button>
+        </div>
+
+        <div class="info-box">
+            <strong>📌 Host Tips:</strong><br>
+            1. Click "Start Streaming" to begin broadcasting<br>
+            2. Share your Host ID with clients to let them join<br>
+            3. Your camera and microphone will be streamed to all connected clients
+        </div>
+    </div>
+
+    <script>
+        const ws = new WebSocket(`ws://${window.location.host}`);
+        let localStream = null;
+        let hostId = null;
+        let isStreaming = false;
+        let audioProcessor = null;
+        let audioContext = null;
+        const peerConnections = new Map();
+
+        ws.onopen = () => {
+            console.log('Connected to server');
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'host-joined') {
+                hostId = data.hostId;
+                updateUI();
+                console.log('Host ID:', hostId);
+            }
+
+            else if (data.type === 'webrtc-answer') {
+                const pc = peerConnections.get(data.from);
+                if (pc) {
+                    pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+                }
+            }
+
+            else if (data.type === 'ice-candidate') {
+                const pc = peerConnections.get(data.from);
+                if (pc && data.candidate) {
+                    pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+                }
+            }
+
+            else if (data.type === 'webrtc-offer') {
+                // Host doesn't typically receive offers from clients in this setup
+                console.log('Received offer from client:', data.from);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            updateStatus('Connection error', false);
+        };
+
+        async function startStreaming() {
+            try {
+                // Request camera and microphone
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: true
+                });
+
+                document.getElementById('localVideo').srcObject = localStream;
+
+                // Initialize audio processing
+                initAudioCapture();
+
+                // Join as host
+                ws.send(JSON.stringify({
+                    type: 'host-join'
+                }));
+
+                isStreaming = true;
+                updateUI();
+                updateStatus('Streaming - Waiting for clients', true);
+
+                // Start sending frames
+                captureAndSendFrames();
+
+            } catch (error) {
+                console.error('Error accessing media:', error);
+                updateStatus('Permission denied or device unavailable', false);
+                alert('Could not access camera/microphone. Please check permissions.');
+            }
+        }
+
+        function initAudioCapture() {
+            try {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+                // Create audio processor for raw audio data
+                const source = audioContext.createMediaStreamAudioTrackProcessor ?
+                    audioContext.createMediaStreamTrackSource(
+                        localStream.getAudioTracks()[0]
+                    ) : null;
+
+                // Alternative: Use ScriptProcessorNode (deprecated but widely supported)
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    const sourceNode = audioContext.createMediaStreamSource(localStream);
+
+                    // Create processor (deprecated but works in most browsers)
+                    audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+
+                    sourceNode.connect(audioProcessor);
+                    audioProcessor.connect(audioContext.destination);
+
+                    audioProcessor.onaudioprocess = (event) => {
+                        const audioData = event.inputBuffer.getChannelData(0);
+                        // Send audio as base64 encoded float32 array
+                        const audioArray = new Float32Array(audioData);
+                        const audioBase64 = btoa(String.fromCharCode.apply(null, new Uint8Array(audioArray.buffer)));
+
+                        ws.send(JSON.stringify({
+                            type: 'audio-chunk',
+                            audio: audioBase64,
+                            timestamp: Date.now()
+                        }));
+                    };
+                }
+            } catch (error) {
+                console.error('Audio capture initialization error:', error);
+                console.warn('Continuing without audio capture');
+            }
+        }
+
+        function stopStreaming() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+            }
+
+            if (audioProcessor) {
+                audioProcessor.disconnect();
+                audioProcessor = null;
+            }
+
+            if (audioContext) {
+                audioContext.close();
+                audioContext = null;
+            }
+
+            document.getElementById('localVideo').srcObject = null;
+
+            peerConnections.forEach(pc => pc.close());
+            peerConnections.clear();
+
+            isStreaming = false;
+            hostId = null;
+            updateUI();
+            updateStatus('Streaming stopped', false);
+        }
+
+        async function captureAndSendFrames() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            const video = document.getElementById('localVideo');
+
+            // Set canvas size to match video
+            canvas.width = video.videoWidth || 640;
+            canvas.height = video.videoHeight || 480;
+
+            const sendFrame = () => {
+                if (!isStreaming) return;
+
+                try {
+                    ctx.drawImage(video, 0, 0);
+                    const frameData = canvas.toDataURL('image/jpeg', 0.7);
+
+                    ws.send(JSON.stringify({
+                        type: 'video-frame',
+                        frame: frameData,
+                        timestamp: Date.now()
+                    }));
+                } catch (error) {
+                    console.error('Frame capture error:', error);
+                }
+
+                // Send frame every 100ms (10 FPS for DVR buffer)
+                setTimeout(sendFrame, 100);
+            };
+
+            sendFrame();
+        }
+
+        function updateUI() {
+            const startBtn = document.getElementById('startBtn');
+            const stopBtn = document.getElementById('stopBtn');
+            const hostIdDisplay = document.getElementById('hostIdDisplay');
+
+            if (isStreaming) {
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                if (hostId) {
+                    hostIdDisplay.style.display = 'block';
+                    document.getElementById('hostId').textContent = hostId;
+                }
+            } else {
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                hostIdDisplay.style.display = 'none';
+            }
+        }
+
+        function updateStatus(text, isActive) {
+            document.getElementById('statusText').textContent = text;
+            const indicator = document.getElementById('statusIndicator');
+            if (isActive) {
+                indicator.classList.remove('inactive');
+                indicator.classList.add('active');
+            } else {
+                indicator.classList.remove('active');
+                indicator.classList.add('inactive');
+            }
+        }
+    </script>
+</body>
+
+</html>

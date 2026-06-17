@@ -1,0 +1,1679 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Stream with DVR</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Roboto', 'Arial', sans-serif;
+            background: #0f0f0f;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: #0f0f0f;
+            max-width: 1280px;
+            width: 100%;
+        }
+
+        h1 {
+            color: #fff;
+            margin-bottom: 20px;
+            font-size: 20px;
+            font-weight: 400;
+        }
+
+        .main-video-container {
+            background: #000;
+            position: relative;
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            overflow: hidden;
+            border-radius: 12px;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+
+        .mode-badge {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            padding: 4px 8px;
+            border-radius: 2px;
+            font-weight: 600;
+            font-size: 12px;
+            z-index: 15;
+            letter-spacing: 0.5px;
+        }
+
+        .mode-badge.live {
+            background: #cc0000;
+            color: white;
+        }
+
+        .mode-badge.dvr {
+            background: rgba(255, 255, 255, 0.1);
+            color: white;
+            backdrop-filter: blur(10px);
+        }
+
+        .video-controls-overlay {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.7) 60%, transparent 100%);
+            padding: 60px 12px 8px 12px;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+            z-index: 10;
+        }
+
+        .main-video-container:hover .video-controls-overlay,
+        .video-controls-overlay.active {
+            opacity: 1;
+        }
+
+        .progress-bar-container {
+            width: 100%;
+            height: 4px;
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 2px;
+            margin-bottom: 8px;
+            cursor: pointer;
+            position: relative;
+            transition: height 0.2s;
+        }
+
+        .progress-bar-container:hover {
+            height: 6px;
+        }
+
+        .progress-bar {
+            height: 100%;
+            background: #cc0000;
+            border-radius: 2px;
+            position: relative;
+            transition: width 0.1s linear;
+        }
+
+        .progress-bar::after {
+            content: '';
+            position: absolute;
+            right: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 12px;
+            height: 12px;
+            background: #cc0000;
+            border-radius: 50%;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+
+        .progress-bar-container:hover .progress-bar::after {
+            opacity: 1;
+        }
+
+        .time-tooltip {
+            position: absolute;
+            bottom: 100%;
+            left: 50%;
+            transform: translateX(-50%) translateY(-8px);
+            background: rgba(0, 0, 0, 0.9);
+            color: white;
+            padding: 4px 8px;
+            border-radius: 2px;
+            font-size: 12px;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+
+        .progress-bar-container:hover .time-tooltip {
+            opacity: 1;
+        }
+
+        .controls-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .controls-left,
+        .controls-right {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .control-btn {
+            background: transparent;
+            border: none;
+            color: white;
+            padding: 8px;
+            cursor: pointer;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.2s;
+            font-size: 20px;
+            width: 36px;
+            height: 36px;
+        }
+
+        .control-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        .control-btn.play-pause {
+            font-size: 28px;
+            width: 48px;
+            height: 48px;
+        }
+
+        .control-btn.live-btn {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 2px;
+            padding: 6px 12px;
+            font-size: 13px;
+            font-weight: 600;
+            width: auto;
+            height: auto;
+            letter-spacing: 0.5px;
+        }
+
+        .control-btn.live-btn.is-live {
+            background: #cc0000;
+        }
+
+        .time-display {
+            color: white;
+            font-size: 13px;
+            font-weight: 500;
+            white-space: nowrap;
+            user-select: none;
+        }
+
+        .status {
+            background: #212121;
+            padding: 16px;
+            border-radius: 8px;
+            margin-top: 16px;
+            border: 1px solid #303030;
+        }
+
+        .status-item {
+            margin: 6px 0;
+            font-size: 13px;
+            color: #aaa;
+            display: flex;
+            align-items: center;
+        }
+
+        .status-item strong {
+            color: #fff;
+            margin-left: 8px;
+        }
+
+        .controls-section {
+            margin-top: 16px;
+        }
+
+        .control-group {
+            margin-bottom: 16px;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        button.primary {
+            background: #3ea6ff;
+            color: white;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 2px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        button.primary:hover {
+            background: #65b8ff;
+        }
+
+        button.danger {
+            background: #cc0000;
+            color: white;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 2px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        button.danger:hover {
+            background: #e60000;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .indicator {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .indicator.active {
+            background: #cc0000;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+
+        .indicator.inactive {
+            background: #555;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        /* ===== LIVE REWIND (Screen 6.3) ===== */
+        .rewind-toggle-btn {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 20;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            color: white;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.25s ease;
+            letter-spacing: 0.3px;
+        }
+
+        .rewind-toggle-btn:hover {
+            background: rgba(255, 255, 255, 0.15);
+        }
+
+        .rewind-toggle-btn.active {
+            background: rgba(99, 102, 241, 0.85);
+            border-color: rgba(99, 102, 241, 0.9);
+        }
+
+        .rewind-toggle-btn svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        /* Floating Rewind Control Panel */
+        .rewind-panel {
+            position: absolute;
+            top: 48px;
+            right: 12px;
+            z-index: 20;
+            background: rgba(15, 15, 15, 0.92);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            padding: 14px 16px;
+            min-width: 200px;
+            display: none;
+            flex-direction: column;
+            gap: 12px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            animation: rewindPanelIn 0.2s ease-out;
+        }
+
+        .rewind-panel.visible {
+            display: flex;
+        }
+
+        @keyframes rewindPanelIn {
+            from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+            to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        .rewind-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .rewind-panel-title {
+            color: #fff;
+            font-size: 13px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .rewind-on-off {
+            position: relative;
+            width: 36px;
+            height: 20px;
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 10px;
+            cursor: pointer;
+            transition: background 0.25s;
+        }
+
+        .rewind-on-off.on {
+            background: #6366f1;
+        }
+
+        .rewind-on-off::after {
+            content: '';
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            width: 14px;
+            height: 14px;
+            background: white;
+            border-radius: 50%;
+            transition: transform 0.25s;
+        }
+
+        .rewind-on-off.on::after {
+            transform: translateX(16px);
+        }
+
+        .rewind-duration-label {
+            color: #aaa;
+            font-size: 11px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .rewind-duration-options {
+            display: flex;
+            gap: 6px;
+        }
+
+        .rewind-dur-btn {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #ccc;
+            padding: 5px 10px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .rewind-dur-btn:hover {
+            background: rgba(255, 255, 255, 0.15);
+            color: white;
+        }
+
+        .rewind-dur-btn.selected {
+            background: rgba(99, 102, 241, 0.3);
+            border-color: #6366f1;
+            color: #a5b4fc;
+        }
+
+        /* Bottom Rewind Controls – temporary bar */
+        .rewind-bottom-controls {
+            position: absolute;
+            bottom: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 18;
+            display: none;
+            align-items: center;
+            gap: 10px;
+            background: rgba(15, 15, 15, 0.88);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 28px;
+            padding: 8px 16px;
+            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+            animation: rewindBottomIn 0.25s ease-out;
+        }
+
+        .rewind-bottom-controls.visible {
+            display: flex;
+        }
+
+        @keyframes rewindBottomIn {
+            from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+            to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+
+        .rewind-action-btn {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: transparent;
+            border: none;
+            color: white;
+            font-size: 13px;
+            font-weight: 500;
+            padding: 8px 14px;
+            border-radius: 20px;
+            cursor: pointer;
+            transition: background 0.2s;
+            white-space: nowrap;
+        }
+
+        .rewind-action-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        .rewind-action-btn.rewind-btn {
+            color: #a5b4fc;
+        }
+
+        .rewind-action-btn.jump-live-btn {
+            background: #cc0000;
+            color: white;
+        }
+
+        .rewind-action-btn.jump-live-btn:hover {
+            background: #e60000;
+        }
+
+        .rewind-action-btn svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        .rewind-divider {
+            width: 1px;
+            height: 24px;
+            background: rgba(255, 255, 255, 0.12);
+        }
+
+        .rewind-status-indicator {
+            position: absolute;
+            top: 12px;
+            right: 120px;
+            z-index: 19;
+            display: none;
+            align-items: center;
+            gap: 6px;
+            background: rgba(99, 102, 241, 0.2);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(99, 102, 241, 0.35);
+            padding: 4px 10px;
+            border-radius: 14px;
+            font-size: 11px;
+            color: #a5b4fc;
+            font-weight: 600;
+        }
+
+        .rewind-status-indicator.visible {
+            display: flex;
+        }
+
+        .rewind-status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #6366f1;
+            animation: rewindPulse 1.2s ease-in-out infinite;
+        }
+
+        @keyframes rewindPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+
+        /* Non-intrusive error toast for rewind failures */
+        .rewind-toast {
+            position: absolute;
+            bottom: 60px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 25;
+            background: rgba(30, 30, 30, 0.95);
+            color: #fbbf24;
+            border: 1px solid rgba(251, 191, 36, 0.3);
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            display: none;
+            align-items: center;
+            gap: 6px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        }
+
+        .rewind-toast.visible {
+            display: flex;
+            animation: toastIn 0.3s ease-out;
+        }
+
+        @keyframes toastIn {
+            from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+            to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 10px;
+            }
+
+            .control-btn {
+                font-size: 18px;
+                width: 32px;
+                height: 32px;
+            }
+
+            .control-btn.play-pause {
+                font-size: 24px;
+                width: 40px;
+                height: 40px;
+            }
+
+            .time-display {
+                font-size: 11px;
+            }
+
+            .rewind-panel {
+                min-width: 170px;
+                padding: 10px 12px;
+            }
+
+            .rewind-dur-btn {
+                padding: 4px 8px;
+                font-size: 11px;
+            }
+
+            .rewind-bottom-controls {
+                padding: 6px 12px;
+                gap: 6px;
+            }
+
+            .rewind-action-btn {
+                font-size: 12px;
+                padding: 6px 10px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h1>🎥 Live Stream with DVR</h1>
+
+        <div class="main-video-container">
+            <canvas id="videoCanvas"></canvas>
+            <div class="mode-badge live" id="modeBadge">LIVE</div>
+
+            <!-- LIVE REWIND: Top-right toggle button -->
+            <button class="rewind-toggle-btn" id="rewindToggleBtn" onclick="toggleRewindPanel()" title="Live Rewind">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="1 4 1 10 7 10"/>
+                    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                </svg>
+                Rewind
+            </button>
+
+            <!-- LIVE REWIND: Floating control panel -->
+            <div class="rewind-panel" id="rewindPanel">
+                <div class="rewind-panel-header">
+                    <span class="rewind-panel-title">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="1 4 1 10 7 10"/>
+                            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                        </svg>
+                        Live Rewind
+                    </span>
+                    <div class="rewind-on-off" id="rewindOnOff" onclick="toggleRewindMode()"></div>
+                </div>
+                <div>
+                    <div class="rewind-duration-label">Rewind Duration</div>
+                    <div class="rewind-duration-options" id="rewindDurationOptions">
+                        <button class="rewind-dur-btn" data-seconds="5" onclick="setRewindDuration(5)">5s</button>
+                        <button class="rewind-dur-btn selected" data-seconds="10" onclick="setRewindDuration(10)">10s</button>
+                        <button class="rewind-dur-btn" data-seconds="15" onclick="setRewindDuration(15)">15s</button>
+                        <button class="rewind-dur-btn" data-seconds="20" onclick="setRewindDuration(20)">20s</button>
+                        <button class="rewind-dur-btn" data-seconds="25" onclick="setRewindDuration(25)">25s</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- LIVE REWIND: Status indicator -->
+            <div class="rewind-status-indicator" id="rewindStatusIndicator">
+                <span class="rewind-status-dot"></span>
+                REWINDING
+            </div>
+
+            <!-- LIVE REWIND: Bottom temporary controls -->
+            <div class="rewind-bottom-controls" id="rewindBottomControls">
+                <button class="rewind-action-btn rewind-btn" id="rewindActionBtn" onclick="executeRewind()">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="1 4 1 10 7 10"/>
+                        <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+                    </svg>
+                    Rewind <span id="rewindDurationLabel">10s</span>
+                </button>
+                <div class="rewind-divider"></div>
+                <button class="rewind-action-btn jump-live-btn" onclick="jumpToLiveFromRewind()">
+                    <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+                        <circle cx="12" cy="12" r="5"/>
+                    </svg>
+                    Jump to Live
+                </button>
+            </div>
+
+            <!-- LIVE REWIND: Non-intrusive error toast -->
+            <div class="rewind-toast" id="rewindToast">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+                </svg>
+                <span id="rewindToastMsg">Rewind unavailable</span>
+            </div>
+
+            <div class="video-controls-overlay" id="videoControlsOverlay">
+                <div class="progress-bar-container" id="progressBarContainer" onclick="seekToPosition(event)">
+                    <div class="progress-bar" id="progressBar">
+                        <div class="time-tooltip" id="timeTooltip">0:00</div>
+                    </div>
+                </div>
+                <div class="controls-row">
+                    <div class="controls-left">
+                        <button class="control-btn play-pause" id="playPauseBtnOverlay" onclick="togglePlayPause()" title="Play/Pause">⏸</button>
+                        <button class="control-btn" onclick="skipBackward()" title="Rewind 5 seconds">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
+                                <path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>
+                                <text x="9" y="15" font-size="8" fill="white" font-weight="bold">5</text>
+                            </svg>
+                        </button>
+                        <button class="control-btn" onclick="skipForward()" title="Forward 5 seconds">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
+                                <path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/>
+                                <text x="10" y="15" font-size="8" fill="white" font-weight="bold">5</text>
+                            </svg>
+                        </button>
+                        <div class="time-display" id="timeDisplay">0:00 / 0:00</div>
+                    </div>
+                    <div class="controls-right">
+                        <button class="control-btn live-btn" id="liveBtnOverlay" onclick="goLive()">LIVE</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="status">
+            <div class="status-item">
+                <span class="indicator inactive" id="statusIndicator"></span>
+                <strong>Status:</strong> <span id="statusText">Not started</span>
+            </div>
+            <div class="status-item" id="streamIdDisplay" style="display: none;">
+                <span class="indicator inactive" id="streamIndicator"></span>
+                <strong>Stream ID:</strong> <span id="streamId"></span>
+            </div>
+            <div class="status-item" id="bufferSizeDisplay" style="display: none;">
+                <strong>DVR Buffer:</strong> <span id="bufferSize">0</span> frames
+            </div>
+        </div>
+
+        <div class="controls-section">
+            <div class="control-group">
+                <div class="input-group">
+                    <button class="primary" id="startBtn" onclick="startStreaming()">Start Live Stream</button>
+                    <button class="danger" id="stopBtn" onclick="stopStreaming()" disabled>Stop Stream</button>
+                </div>
+            </div>
+
+            <div id="dvrControls" style="display: none;">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const ws = new WebSocket(`ws://${window.location.host}`);
+        const canvas = document.getElementById('videoCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        let localStream = null;
+        let myStreamId = null;
+        let isStreaming = false;
+        let audioProcessor = null;
+        let audioContext = null;
+        
+        // DVR playback state
+        let isLive = true;
+        let streamStartTime = null;
+        let streamDuration = 0;
+        let currentRelativeTime = 0;
+        let isPlayingDVR = false;
+        let playbackFrameId = null;
+        let liveUpdateInterval = null;
+        let audioQueue = [];
+        let lastPlaybackTime = 0;
+        
+        // Frame buffer for DVR
+        let frameBuffer = [];
+        let audioBuffer = [];
+        let frameTimestamps = [];
+        let audioTimestamps = [];
+        const MAX_BUFFER_SIZE = 1800; // 30 minutes at 10fps
+
+        // Resize canvas
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        ws.onopen = () => {
+            console.log('Connected to server');
+            updateStatus('Ready to start', false);
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'host-joined') {
+                myStreamId = data.hostId;
+                streamStartTime = Date.now();
+                updateUI();
+                console.log('Stream ID:', myStreamId);
+            }
+
+            else if (data.type === 'video-frame') {
+                if (isLive) {
+                    displayFrame(data.frame, data.timestamp);
+                    if (streamStartTime) {
+                        currentRelativeTime = data.timestamp - streamStartTime;
+                        streamDuration = currentRelativeTime;
+                        updateTimelineUI();
+                    }
+                    document.getElementById('playPauseBtn').textContent = '⏸️';
+                }
+            }
+
+            else if (data.type === 'audio-chunk') {
+                audioQueue.push({
+                    audio: data.audio,
+                    timestamp: data.timestamp
+                });
+                if (isLive) {
+                    playAudioChunk(data.audio);
+                }
+            }
+
+            else if (data.type === 'dvr-buffer-init') {
+                if (data.streamStartTime) {
+                    streamStartTime = data.streamStartTime;
+                    streamDuration = data.streamDuration || 0;
+                    updateTimelineUI();
+                }
+
+                if (data.audioChunks && data.audioChunks.length > 0) {
+                    audioQueue = [];
+                    for (let i = 0; i < data.audioChunks.length; i++) {
+                        audioQueue.push({
+                            audio: data.audioChunks[i],
+                            timestamp: data.audioTimestamps[i]
+                        });
+                    }
+                }
+                console.log('DVR buffer initialized');
+            }
+
+            else if (data.type === 'seek-frame') {
+                displayFrame(data.frame, data.timestamp);
+                currentRelativeTime = data.relativeTime;
+                updateTimelineUI();
+            }
+
+            else if (data.type === 'error') {
+                updateStatus('Error: ' + data.message, false);
+                alert('Error: ' + data.message);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            updateStatus('Connection error', false);
+        };
+
+        async function startStreaming() {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    },
+                    audio: true
+                });
+
+                initAudioCapture();
+
+                ws.send(JSON.stringify({
+                    type: 'host-join'
+                }));
+
+                isStreaming = true;
+                streamStartTime = Date.now();
+                updateUI();
+                updateStatus('Streaming Live', true);
+
+                captureAndSendFrames();
+
+                // Start DVR buffer update
+                if (liveUpdateInterval) clearInterval(liveUpdateInterval);
+                liveUpdateInterval = setInterval(() => {
+                    if (isLive && streamStartTime) {
+                        streamDuration = Date.now() - streamStartTime;
+                        updateTimelineUI();
+                    }
+                }, 1000);
+
+            } catch (error) {
+                console.error('Error accessing media:', error);
+                updateStatus('Permission denied or device unavailable', false);
+                alert('Could not access camera/microphone. Please check permissions.');
+            }
+        }
+
+        function initAudioCapture() {
+            try {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    const sourceNode = audioContext.createMediaStreamSource(localStream);
+                    audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+
+                    sourceNode.connect(audioProcessor);
+                    audioProcessor.connect(audioContext.destination);
+
+                    audioProcessor.onaudioprocess = (event) => {
+                        const audioData = event.inputBuffer.getChannelData(0);
+                        const audioArray = new Float32Array(audioData);
+                        const audioBase64 = btoa(String.fromCharCode.apply(null, new Uint8Array(audioArray.buffer)));
+
+                        const timestamp = Date.now();
+
+                        // Store in local buffer
+                        audioBuffer.push(audioBase64);
+                        audioTimestamps.push(timestamp);
+                        if (audioBuffer.length > MAX_BUFFER_SIZE) {
+                            audioBuffer.shift();
+                            audioTimestamps.shift();
+                        }
+
+                        ws.send(JSON.stringify({
+                            type: 'audio-chunk',
+                            audio: audioBase64,
+                            timestamp: timestamp
+                        }));
+                    };
+                }
+            } catch (error) {
+                console.error('Audio capture initialization error:', error);
+            }
+        }
+
+        function stopStreaming() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+            }
+
+            if (audioProcessor) {
+                audioProcessor.disconnect();
+                audioProcessor = null;
+            }
+
+            if (audioContext) {
+                audioContext.close();
+                audioContext = null;
+            }
+
+            if (liveUpdateInterval) {
+                clearInterval(liveUpdateInterval);
+                liveUpdateInterval = null;
+            }
+
+            isStreaming = false;
+            isLive = true;
+            myStreamId = null;
+            frameBuffer = [];
+            audioBuffer = [];
+            frameTimestamps = [];
+            audioTimestamps = [];
+            streamStartTime = null;
+            streamDuration = 0;
+            currentRelativeTime = 0;
+            
+            updateUI();
+            updateStatus('Stream stopped', false);
+            
+            // Clear canvas
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        async function captureAndSendFrames() {
+            const captureCanvas = document.createElement('canvas');
+            const captureCtx = captureCanvas.getContext('2d');
+            const video = document.createElement('video');
+            video.srcObject = localStream;
+            video.autoplay = true;
+            video.muted = true;
+            video.playsInline = true;
+
+            await video.play();
+
+            const syncCanvasSize = () => {
+                const track = localStream?.getVideoTracks()?.[0];
+                const settings = track ? track.getSettings() : {};
+                const width = settings.width || video.videoWidth || 640;
+                const height = settings.height || video.videoHeight || 480;
+
+                if (captureCanvas.width !== width || captureCanvas.height !== height) {
+                    captureCanvas.width = width;
+                    captureCanvas.height = height;
+                }
+                return { width, height };
+            };
+
+            const sendFrame = () => {
+                if (!isStreaming) return;
+
+                try {
+                    const { width, height } = syncCanvasSize();
+                    captureCtx.drawImage(video, 0, 0, width, height);
+                    const frameData = captureCanvas.toDataURL('image/jpeg', 0.7);
+                    const timestamp = Date.now();
+
+                    // Store in local buffer
+                    frameBuffer.push(frameData);
+                    frameTimestamps.push(timestamp);
+                    if (frameBuffer.length > MAX_BUFFER_SIZE) {
+                        frameBuffer.shift();
+                        frameTimestamps.shift();
+                    }
+
+                    // Display on canvas if live
+                    if (isLive) {
+                        displayFrame(frameData, timestamp);
+                    }
+
+                    ws.send(JSON.stringify({
+                        type: 'video-frame',
+                        frame: frameData,
+                        timestamp: timestamp
+                    }));
+
+                    // Update buffer size display
+                    document.getElementById('bufferSize').textContent = frameBuffer.length;
+                } catch (error) {
+                    console.error('Frame capture error:', error);
+                }
+
+                setTimeout(sendFrame, 100); // 10 FPS
+            };
+
+            sendFrame();
+        }
+
+        function displayFrame(frameData, timestamp) {
+            const img = new Image();
+            img.onload = () => {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                const imgAspect = img.width / img.height;
+                const canvasAspect = canvas.width / canvas.height;
+                let drawWidth, drawHeight, x, y;
+
+                if (imgAspect > canvasAspect) {
+                    drawWidth = canvas.width;
+                    drawHeight = canvas.width / imgAspect;
+                    x = 0;
+                    y = (canvas.height - drawHeight) / 2;
+                } else {
+                    drawHeight = canvas.height;
+                    drawWidth = canvas.height * imgAspect;
+                    x = (canvas.width - drawWidth) / 2;
+                    y = 0;
+                }
+
+                ctx.drawImage(img, x, y, drawWidth, drawHeight);
+            };
+            img.src = frameData;
+        }
+
+        function playAudioChunk(audioBase64) {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            try {
+                const binaryString = atob(audioBase64);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+
+                const float32Array = new Float32Array(bytes.buffer);
+                const audioBuffer = audioContext.createBuffer(1, float32Array.length, audioContext.sampleRate);
+                const channelData = audioBuffer.getChannelData(0);
+                channelData.set(float32Array);
+
+                const audioSource = audioContext.createBufferSource();
+                audioSource.buffer = audioBuffer;
+                audioSource.connect(audioContext.destination);
+                audioSource.start(0);
+            } catch (error) {
+                console.error('Error playing audio chunk:', error);
+            }
+        }
+
+        function handleTimelineSeek() {
+            const slider = document.getElementById('seekSlider');
+            const seekPercent = slider.value / 100;
+
+            if (!streamStartTime || streamDuration === 0) {
+                slider.value = 100;
+                return;
+            }
+
+            stopDVRPlayback();
+
+            if (seekPercent === 1) {
+                isLive = true;
+                currentRelativeTime = streamDuration;
+                updateUI();
+                updateStatus('Live', true);
+            } else {
+                isLive = false;
+                currentRelativeTime = Math.floor(seekPercent * streamDuration);
+
+                // Find frame in local buffer
+                const targetIdx = findFrameIndex(currentRelativeTime);
+                if (targetIdx !== -1) {
+                    displayFrame(frameBuffer[targetIdx], frameTimestamps[targetIdx]);
+                }
+
+                lastPlaybackTime = Date.now();
+                isPlayingDVR = true;
+                playbackFrameId = setTimeout(continueDVRPlayback, 100);
+
+                updateUI();
+                updateStatus('Playing from seek position...', true);
+            }
+
+            updateProgressBar();
+        }
+
+        function seekToPosition(event) {
+            if (!streamStartTime || streamDuration === 0) return;
+
+            const rect = event.currentTarget.getBoundingClientRect();
+            const clickX = event.clientX - rect.left;
+            const percent = clickX / rect.width;
+
+            stopDVRPlayback();
+
+            if (percent >= 0.98) {
+                isLive = true;
+                currentRelativeTime = streamDuration;
+                updateUI();
+                updateStatus('Live', true);
+            } else {
+                isLive = false;
+                currentRelativeTime = Math.floor(percent * streamDuration);
+
+                const frameIdx = findFrameIndex(currentRelativeTime);
+                if (frameIdx !== -1) {
+                    displayFrame(frameBuffer[frameIdx], frameTimestamps[frameIdx]);
+                }
+
+                lastPlaybackTime = Date.now();
+                isPlayingDVR = true;
+                playbackFrameId = setTimeout(continueDVRPlayback, 100);
+
+                updateUI();
+                updateStatus('Playing...', true);
+            }
+
+            updateProgressBar();
+        }
+
+        function findFrameIndex(relativeTime) {
+            if (!streamStartTime || frameTimestamps.length === 0) return -1;
+            
+            const targetTime = streamStartTime + relativeTime;
+            let closestIdx = -1;
+            let minDiff = Infinity;
+
+            for (let i = 0; i < frameTimestamps.length; i++) {
+                const diff = Math.abs(frameTimestamps[i] - targetTime);
+                if (diff < minDiff) {
+                    minDiff = diff;
+                    closestIdx = i;
+                }
+            }
+
+            return closestIdx;
+        }
+
+        function continueDVRPlayback() {
+            if (!isPlayingDVR || isLive) {
+                return;
+            }
+
+            const now = Date.now();
+            const elapsed = now - lastPlaybackTime;
+            currentRelativeTime += elapsed;
+            lastPlaybackTime = now;
+
+            if (currentRelativeTime >= streamDuration) {
+                currentRelativeTime = streamDuration;
+                isPlayingDVR = false;
+                updateStatus('End of stream', true);
+                updateTimelineUI();
+                return;
+            }
+
+            const frameIdx = findFrameIndex(currentRelativeTime);
+            if (frameIdx !== -1) {
+                displayFrame(frameBuffer[frameIdx], frameTimestamps[frameIdx]);
+            }
+
+            updateTimelineUI();
+            playbackFrameId = setTimeout(continueDVRPlayback, 100);
+        }
+
+        function jumpToStart() {
+            if (!streamStartTime) {
+                alert('Stream not started');
+                return;
+            }
+
+            stopDVRPlayback();
+            isLive = false;
+            currentRelativeTime = 0;
+
+            const frameIdx = findFrameIndex(0);
+            if (frameIdx !== -1) {
+                displayFrame(frameBuffer[frameIdx], frameTimestamps[frameIdx]);
+            }
+
+            
+            // Start playing from the beginning
+            isPlayingDVR = true;
+            lastPlaybackTime = Date.now();
+            updateUI();
+            updateStatus('Playing from start', true);
+            playbackFrameId = setTimeout(continueDVRPlayback, 100);
+        }
+
+        function skipBackward() {
+            if (!streamStartTime) {
+                alert('Stream not started');
+                return;
+            }
+
+            stopDVRPlayback();
+            isLive = false;
+            
+            currentRelativeTime = Math.max(0, currentRelativeTime - 5000);
+
+            const frameIdx = findFrameIndex(currentRelativeTime);
+            if (frameIdx !== -1) {
+                displayFrame(frameBuffer[frameIdx], frameTimestamps[frameIdx]);
+            }
+
+            
+            // Start playing from this position
+            isPlayingDVR = true;
+            lastPlaybackTime = Date.now();
+            updateUI();
+            updateProgressBar();
+            updateStatus('Playing from -5 seconds', true);
+            playbackFrameId = setTimeout(continueDVRPlayback, 100);
+        }
+
+        function skipForward() {
+            if (!streamStartTime) {
+                alert('Stream not started');
+                return;
+            }
+
+            stopDVRPlayback();
+            
+            currentRelativeTime = Math.min(streamDuration, currentRelativeTime + 5000);
+
+            if (currentRelativeTime >= streamDuration) {
+                isLive = true;
+                goLive();
+                return;
+            }
+
+            isLive = false;
+            const frameIdx = findFrameIndex(currentRelativeTime);
+            if (frameIdx !== -1) {
+                displayFrame(frameBuffer[frameIdx], frameTimestamps[frameIdx]);
+            }
+
+            
+            // Start playing from this position
+            isPlayingDVR = true;
+            lastPlaybackTime = Date.now();
+            updateUI();
+            updateProgressBar();
+            updateStatus('Playing from +5 seconds', true);
+            playbackFrameId = setTimeout(continueDVRPlayback, 100);
+        }
+
+        function goLive() {
+            isLive = true;
+            stopDVRPlayback();
+
+            updateUI();
+            updateProgressBar();
+            updateStatus('Live Stream', true);
+        }
+
+        function togglePlayPause() {
+            const btn = document.getElementById('playPauseBtnOverlay');
+
+            if (isPlayingDVR || isLive) {
+                stopDVRPlayback();
+                isLive = false;
+                btn.textContent = '▶';
+                updateUI();
+                updateStatus('Paused', true);
+            } else {
+                if (!streamStartTime) {
+                    alert('Stream not started');
+                    return;
+                }
+                isLive = false;
+                isPlayingDVR = true;
+                lastPlaybackTime = Date.now();
+                btn.textContent = '⏸';
+                updateUI();
+                updateStatus('Playing...', true);
+                playbackFrameId = setTimeout(continueDVRPlayback, 100);
+            }
+            updateProgressBar();
+        }
+
+        function stopDVRPlayback() {
+            isPlayingDVR = false;
+            if (playbackFrameId) {
+                clearTimeout(playbackFrameId);
+                playbackFrameId = null;
+            }
+        }
+
+        function updateUI() {
+            const startBtn = document.getElementById('startBtn');
+            const stopBtn = document.getElementById('stopBtn');
+            const dvrControls = document.getElementById('dvrControls');
+            const streamIdDisplay = document.getElementById('streamIdDisplay');
+            const streamIndicator = document.getElementById('streamIndicator');
+            const bufferSizeDisplay = document.getElementById('bufferSizeDisplay');
+            const modeBadge = document.getElementById('modeBadge');
+            const videoControlsOverlay = document.getElementById('videoControlsOverlay');
+            const playPauseBtn = document.getElementById('playPauseBtnOverlay');
+            const liveBtn = document.getElementById('liveBtnOverlay');
+
+            if (isStreaming) {
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                dvrControls.style.display = 'block';
+                streamIdDisplay.style.display = 'block';
+                bufferSizeDisplay.style.display = 'block';
+                videoControlsOverlay.style.opacity = '1';
+                document.getElementById('streamId').textContent = myStreamId;
+
+                if (streamIndicator) {
+                    streamIndicator.classList.add('active');
+                    streamIndicator.classList.remove('inactive');
+                }
+
+                if (isLive) {
+                    modeBadge.textContent = 'LIVE';
+                    modeBadge.className = 'mode-badge live';
+                    playPauseBtn.textContent = '⏸';
+                    liveBtn.classList.add('is-live');
+                } else {
+                    modeBadge.textContent = '';
+                    modeBadge.className = 'mode-badge dvr';
+                    playPauseBtn.textContent = isPlayingDVR ? '⏸' : '▶';
+                    liveBtn.classList.remove('is-live');
+                }
+            } else {
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                dvrControls.style.display = 'none';
+                streamIdDisplay.style.display = 'none';
+                bufferSizeDisplay.style.display = 'none';
+                videoControlsOverlay.style.opacity = '0';
+                
+                if (streamIndicator) {
+                    streamIndicator.classList.remove('active');
+                    streamIndicator.classList.add('inactive');
+                }
+            }
+            updateProgressBar();
+        }
+
+        function updateProgressBar() {
+            if (!streamStartTime) return;
+
+            const progressBar = document.getElementById('progressBar');
+            const timeDisplay = document.getElementById('timeDisplay');
+
+            let percent = 0;
+            if (streamDuration > 0) {
+                percent = (currentRelativeTime / streamDuration) * 100;
+                if (isLive) percent = 100;
+            }
+
+            progressBar.style.width = Math.min(percent, 100) + '%';
+            timeDisplay.textContent = `${formatTime(currentRelativeTime)} / ${formatTime(streamDuration)}`;
+        }
+
+        function updateTimelineUI() {
+            updateProgressBar();
+        }
+
+        function formatTime(milliseconds) {
+            const totalSeconds = Math.floor(milliseconds / 1000);
+            const hours = Math.floor(totalSeconds / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = totalSeconds % 60;
+
+            if (hours > 0) {
+                return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+            }
+            return `${minutes}:${String(seconds).padStart(2, '0')}`;
+        }
+
+        function updateStatus(text, isActive) {
+            document.getElementById('statusText').textContent = text;
+            const indicator = document.getElementById('statusIndicator');
+            if (isActive) {
+                indicator.classList.remove('inactive');
+                indicator.classList.add('active');
+            } else {
+                indicator.classList.remove('active');
+                indicator.classList.add('inactive');
+            }
+        }
+
+        // ============================================================
+        //  SCREEN 6.3 — LIVE REWIND (Individual Catch-Up)
+        // ============================================================
+
+        // Rewind state (user-specific, does not affect other participants)
+        let rewindEnabled = false;          // ON / OFF toggle
+        let rewindDuration = 10;            // seconds (5, 10, 15, 20, 25)
+        let isRewinding = false;            // currently playing rewound segment
+        let rewindPlaybackId = null;
+        let rewindStartRelativeTime = 0;    // where we jumped back to
+        let rewindLastTick = 0;
+        let rewindPanelOpen = false;
+
+        // Rolling rewind buffer (short, local only – never persisted / auto-saved)
+        const REWIND_BUFFER_MAX = 300;      // ~30 seconds at 10 fps
+        let rewindFrameRing = [];
+        let rewindTsRing = [];
+
+        // --- Buffer helpers ---------------------------------------------------
+
+        function pushToRewindBuffer(frameData, timestamp) {
+            rewindFrameRing.push(frameData);
+            rewindTsRing.push(timestamp);
+            if (rewindFrameRing.length > REWIND_BUFFER_MAX) {
+                rewindFrameRing.shift();
+                rewindTsRing.shift();
+            }
+        }
+
+        // Find closest frame index for a given absolute timestamp
+        function findRewindFrameIdx(targetTs) {
+            if (rewindTsRing.length === 0) return -1;
+            let best = 0, bestDiff = Math.abs(rewindTsRing[0] - targetTs);
+            for (let i = 1; i < rewindTsRing.length; i++) {
+                const d = Math.abs(rewindTsRing[i] - targetTs);
+                if (d < bestDiff) { bestDiff = d; best = i; }
+            }
+            return best;
+        }
+
+        // --- UI interactions ---------------------------------------------------
+
+        function toggleRewindPanel() {
+            rewindPanelOpen = !rewindPanelOpen;
+            document.getElementById('rewindPanel').classList.toggle('visible', rewindPanelOpen);
+        }
+
+        function toggleRewindMode() {
+            rewindEnabled = !rewindEnabled;
+            const toggle = document.getElementById('rewindOnOff');
+            const toggleBtn = document.getElementById('rewindToggleBtn');
+
+            toggle.classList.toggle('on', rewindEnabled);
+            toggleBtn.classList.toggle('active', rewindEnabled);
+
+            if (rewindEnabled) {
+                document.getElementById('rewindBottomControls').classList.add('visible');
+            } else {
+                // Turning off — clean up any active rewind
+                cancelRewindPlayback();
+                document.getElementById('rewindBottomControls').classList.remove('visible');
+                document.getElementById('rewindStatusIndicator').classList.remove('visible');
+                // Return to live if we were rewinding
+                if (!isLive) {
+                    goLive();
+                }
+            }
+        }
+
+        function setRewindDuration(seconds) {
+            rewindDuration = seconds;
+            // Update UI selection
+            document.querySelectorAll('.rewind-dur-btn').forEach(btn => {
+                btn.classList.toggle('selected', parseInt(btn.dataset.seconds) === seconds);
+            });
+            document.getElementById('rewindDurationLabel').textContent = seconds + 's';
+        }
+
+        // --- Core rewind logic ------------------------------------------------
+
+        function executeRewind() {
+            if (!streamStartTime) {
+                showRewindToast('Stream not started');
+                return;
+            }
+
+            if (rewindFrameRing.length === 0) {
+                showRewindToast('No buffered content to rewind');
+                return;
+            }
+
+            try {
+                // Cancel any existing rewind playback
+                cancelRewindPlayback();
+
+                // Calculate target absolute timestamp (rewindDuration seconds back)
+                const now = Date.now();
+                const targetTs = now - (rewindDuration * 1000);
+                const idx = findRewindFrameIdx(targetTs);
+
+                if (idx === -1) {
+                    showRewindToast('Rewind buffer unavailable');
+                    return;
+                }
+
+                // Pause live feed for this user only
+                isLive = false;
+                isRewinding = true;
+                stopDVRPlayback();
+
+                rewindStartRelativeTime = rewindTsRing[idx];
+                rewindLastTick = Date.now();
+
+                // Show status indicator
+                document.getElementById('rewindStatusIndicator').classList.add('visible');
+
+                // Display first rewound frame
+                displayFrame(rewindFrameRing[idx], rewindTsRing[idx]);
+                currentRelativeTime = rewindTsRing[idx] - streamStartTime;
+                updateTimelineUI();
+                updateUI();
+
+                // Start sequential playback from that point
+                let playIdx = idx;
+                rewindPlaybackId = setInterval(() => {
+                    playIdx++;
+                    if (playIdx >= rewindFrameRing.length) {
+                        // Reached current live position — jump back to live
+                        jumpToLiveFromRewind();
+                        return;
+                    }
+                    displayFrame(rewindFrameRing[playIdx], rewindTsRing[playIdx]);
+                    currentRelativeTime = rewindTsRing[playIdx] - streamStartTime;
+                    updateTimelineUI();
+                }, 100); // match stream's 10 fps cadence
+
+            } catch (err) {
+                console.error('Rewind error:', err);
+                handleRewindFailure();
+            }
+        }
+
+        function jumpToLiveFromRewind() {
+            cancelRewindPlayback();
+            isRewinding = false;
+            document.getElementById('rewindStatusIndicator').classList.remove('visible');
+            isLive = true;
+            goLive();
+        }
+
+        function cancelRewindPlayback() {
+            if (rewindPlaybackId) {
+                clearInterval(rewindPlaybackId);
+                rewindPlaybackId = null;
+            }
+            isRewinding = false;
+        }
+
+        // --- Failure handling (non-intrusive) ---------------------------------
+
+        function handleRewindFailure() {
+            cancelRewindPlayback();
+            rewindEnabled = false;
+            document.getElementById('rewindOnOff').classList.remove('on');
+            document.getElementById('rewindToggleBtn').classList.remove('active');
+            document.getElementById('rewindBottomControls').classList.remove('visible');
+            document.getElementById('rewindStatusIndicator').classList.remove('visible');
+
+            showRewindToast('Rewind unavailable — buffer error. Meeting continues.');
+
+            // Restore live
+            if (!isLive) goLive();
+        }
+
+        let rewindToastTimer = null;
+        function showRewindToast(msg) {
+            const toast = document.getElementById('rewindToast');
+            document.getElementById('rewindToastMsg').textContent = msg;
+            toast.classList.add('visible');
+            if (rewindToastTimer) clearTimeout(rewindToastTimer);
+            rewindToastTimer = setTimeout(() => {
+                toast.classList.remove('visible');
+            }, 3500);
+        }
+
+        // --- Hook into existing frame pipeline --------------------------------
+        // Override the original displayFrame to also feed the rewind ring buffer.
+        const _originalDisplayFrame = displayFrame;
+
+        // We intercept incoming live frames so they populate the rewind buffer.
+        // The original ws.onmessage handler calls displayFrame for live frames,
+        // but we also need to capture them for the rolling buffer without
+        // disrupting the existing DVR system.
+
+        (function hookRewindBuffer() {
+            const origOnMessage = ws.onmessage;
+            ws.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+
+                // Feed rolling rewind buffer with every live video frame
+                if (data.type === 'video-frame' && data.frame && data.timestamp) {
+                    pushToRewindBuffer(data.frame, data.timestamp);
+                }
+
+                // Call original handler
+                origOnMessage.call(ws, event);
+            };
+        })();
+
+        // Also hook host's own captureAndSendFrames to feed local rewind buffer
+        const _origCaptureAndSendFrames = captureAndSendFrames;
+        captureAndSendFrames = async function() {
+            // The original function posts frames; we'll hook displayFrame
+            // to capture frames the host generates locally.
+            const origDisplay = window.displayFrame;
+            window.displayFrame = function(frameData, timestamp) {
+                pushToRewindBuffer(frameData, timestamp);
+                origDisplay(frameData, timestamp);
+            };
+            await _origCaptureAndSendFrames();
+        };
+
+    </script>
+</body>
+
+</html>
