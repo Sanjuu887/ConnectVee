@@ -1,0 +1,28 @@
+{
+  "name": "avatar-sign-language",
+  "version": "1.0.0",
+  "description": "Real-Time Speech-to-Sign Language Avatar System",
+  "main": "adapter.js",
+  "scripts": {
+    "scan-dataset": "ts-node datasetScanner.ts",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "avatar",
+    "sign-language",
+    "speech-to-sign"
+  ],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "cors": "^2.8.6",
+    "express": "^5.2.1"
+  }
+}

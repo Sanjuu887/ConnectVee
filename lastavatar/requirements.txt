@@ -1,0 +1,2 @@
+# Python dependencies for this project
+# Current Python file(s) use only the standard library (os), so no external packages are required.

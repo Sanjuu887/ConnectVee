@@ -1,8 +1,7 @@
 export default {
   providers: [
     {
-      // PLACEHOLDER: Replace with your own Clerk JWT issuer domain URL
-      domain: "https://your-clerk-issuer-url.clerk.accounts.dev",
+      domain: "https://striking-mastiff-84.clerk.accounts.dev",
       applicationID: "convex"
     }
   ]

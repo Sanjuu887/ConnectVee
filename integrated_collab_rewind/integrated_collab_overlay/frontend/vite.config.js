@@ -4,6 +4,9 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: {
+    exclude: ["three-mesh-bvh"],
+  },
   server: {
     port: 5174,
     strictPort: true,

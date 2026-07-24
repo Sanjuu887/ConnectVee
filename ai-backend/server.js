@@ -27,7 +27,7 @@ const PORT = 3001;
 // ── Groq configuration ──────────────────────────────────────────────────────
 const GROQ_API_KEY =
   process.env.GROQ_API_KEY ||
-  ""; // PLACEHOLDER: Enter your Groq API Key here (e.g., gsk_...)
+  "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";
 
 const groq = new Groq({ apiKey: GROQ_API_KEY });
 const MODEL = process.env.AI_MODEL || "llama-3.3-70b-versatile";
@@ -35,7 +35,7 @@ const MODEL = process.env.AI_MODEL || "llama-3.3-70b-versatile";
 // ── SerpAPI configuration ────────────────────────────────────────────────────
 const SERPAPI_KEY =
   process.env.SERPAPI_KEY ||
-  ""; // PLACEHOLDER: Enter your SerpAPI Key here for live Google Search integration
+  "8f682bc8d95d0318a7e8be8afca40e5de09850faa17f25ce6e027995e428aa80";
 
 // ── Helper: detect if a question needs live/current data ─────────────────────
 function needsLiveSearch(text) {
@@ -379,8 +379,8 @@ let emailMode = "none"; // "brevo" | "ethereal" | "none"
 
 async function initEmailTransporter() {
   // 1. Brevo SMTP — free, sends to any real email address
-  const brevoKey = process.env.BREVO_SMTP_KEY || ""; // PLACEHOLDER: Enter your Brevo SMTP key (e.g. master SMTP key)
-  const brevoLogin = process.env.BREVO_LOGIN || ""; // PLACEHOLDER: Enter your Brevo SMTP login email address
+  const brevoKey = process.env.BREVO_SMTP_KEY || "cdLGnO0C3rPVJB8W";
+  const brevoLogin = process.env.BREVO_LOGIN || "a71683001@smtp-brevo.com";
   if (brevoKey) {
     emailTransporter = nodemailer.createTransport({
       host: "smtp-relay.brevo.com",
@@ -390,7 +390,7 @@ async function initEmailTransporter() {
     });
     try {
       await emailTransporter.verify();
-      emailSender = process.env.BREVO_SENDER || ""; // PLACEHOLDER: Enter your Brevo verified sender email address
+      emailSender = "vangalasowjanya006@gmail.com"; // Brevo verified sender
       emailMode = "brevo";
       console.log(`   ✅ Email: Brevo SMTP (real delivery to any inbox)`);
       return;

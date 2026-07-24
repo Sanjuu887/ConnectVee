@@ -23,7 +23,7 @@ from config import DB_FILE
 # ── Groq API (same key as ai-backend) ──
 GROQ_API_KEY = os.environ.get(
     "GROQ_API_KEY",
-    "", # PLACEHOLDER: Enter your Groq API Key here
+    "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",
 )
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"

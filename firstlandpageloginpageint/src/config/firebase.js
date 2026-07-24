@@ -5,13 +5,13 @@ import { initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, OAuthProvider } from "firebase/auth";
 
 const firebaseConfig = {
-  apiKey: "YOUR_FIREBASE_API_KEY", // PLACEHOLDER: Replace with your Firebase API Key
-  authDomain: "YOUR_FIREBASE_AUTH_DOMAIN", // PLACEHOLDER: Replace with your Firebase Auth Domain
-  projectId: "YOUR_FIREBASE_PROJECT_ID", // PLACEHOLDER: Replace with your Firebase Project ID
-  storageBucket: "YOUR_FIREBASE_STORAGE_BUCKET", // PLACEHOLDER: Replace with your Firebase Storage Bucket
-  messagingSenderId: "YOUR_FIREBASE_MESSAGING_SENDER_ID", // PLACEHOLDER: Replace with your Firebase Messaging Sender ID
-  appId: "YOUR_FIREBASE_APP_ID", // PLACEHOLDER: Replace with your Firebase App ID
-  measurementId: "YOUR_FIREBASE_MEASUREMENT_ID", // PLACEHOLDER: Replace with your Firebase Measurement ID (optional)
+  apiKey: "AIzaSyCdBXm6_Z7nX71zTWLwjTM36xl0yPfcxnI",
+  authDomain: "connectvee-a5902.firebaseapp.com",
+  projectId: "connectvee-a5902",
+  storageBucket: "connectvee-a5902.firebasestorage.app",
+  messagingSenderId: "162299714658",
+  appId: "1:162299714658:web:1289c170b68efa76ed453b",
+  measurementId: "G-FGEELKY411",
 };
 
 // Initialize Firebase
