@@ -1,0 +1,143 @@
+{
+  "format": 1,
+  "frames": 24,
+  "pose": [
+    0,
+    2,
+    5,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    23,
+    24
+  ],
+  "features": 322,
+  "labels": [
+    "bad",
+    "father",
+    "friend",
+    "good",
+    "good morning",
+    "hello",
+    "help",
+    "mother",
+    "sit",
+    "sorry",
+    "stand",
+    "stop",
+    "student",
+    "study",
+    "teacher",
+    "thank you",
+    "today",
+    "tomorrow",
+    "welcome",
+    "work"
+  ],
+  "weights": "weights-a1baecca7b42.bin",
+  "floats": 153497,
+  "members": [
+    {
+      "width": 96,
+      "motion": false,
+      "weight": 1.0,
+      "offsets": {
+        "poseNorm.weight": [
+          0,
+          322
+        ],
+        "poseNorm.bias": [
+          322,
+          322
+        ],
+        "pose.weight": [
+          644,
+          30912
+        ],
+        "pose.bias": [
+          31556,
+          96
+        ],
+        "block0.temporal.weight": [
+          31652,
+          27648
+        ],
+        "block0.temporal.bias": [
+          59300,
+          96
+        ],
+        "block0.mix.weight": [
+          59396,
+          9216
+        ],
+        "block0.mix.bias": [
+          68612,
+          96
+        ],
+        "block1.temporal.weight": [
+          68708,
+          27648
+        ],
+        "block1.temporal.bias": [
+          96356,
+          96
+        ],
+        "block1.mix.weight": [
+          96452,
+          9216
+        ],
+        "block1.mix.bias": [
+          105668,
+          96
+        ],
+        "block2.temporal.weight": [
+          105764,
+          27648
+        ],
+        "block2.temporal.bias": [
+          133412,
+          96
+        ],
+        "block2.mix.weight": [
+          133508,
+          9216
+        ],
+        "block2.mix.bias": [
+          142724,
+          96
+        ],
+        "attention.weight": [
+          142820,
+          96
+        ],
+        "attention.bias": [
+          142916,
+          1
+        ],
+        "headNorm.weight": [
+          142917,
+          480
+        ],
+        "headNorm.bias": [
+          143397,
+          480
+        ],
+        "head.weight": [
+          143877,
+          9600
+        ],
+        "head.bias": [
+          153477,
+          20
+        ]
+      }
+    }
+  ]
+}

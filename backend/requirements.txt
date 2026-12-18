@@ -1,0 +1,10 @@
+fastapi==0.120.4
+uvicorn==0.38.0
+websockets==15.0.1
+python-multipart==0.0.20
+python-dotenv==1.0.1
+httpx==0.28.1
+firebase-admin>=6.5,<8
+opencv-python-headless>=4.9,<5
+Pillow>=10,<13
+SpeechRecognition>=3.10,<4
