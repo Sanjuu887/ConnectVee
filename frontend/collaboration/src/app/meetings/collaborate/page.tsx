@@ -1,0 +1,654 @@
+"use client";
+
+import React, { useState, useEffect, useRef, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
+import { CollaborationRoom } from "./collaboration-room";
+import { useConvexAuth } from "convex/react";
+import { SignIn, SignInButton, useClerk } from "@clerk/nextjs";
+import { Id } from "../../../../convex/_generated/dataModel";
+
+function CollaborateInfinitySpinner({ isDark }: { isDark: boolean }) {
+  return (
+    <svg viewBox="0 0 180 96" fill="none" aria-hidden="true" className="w-20 h-11 mx-auto">
+      <circle
+        cx="65"
+        cy="48"
+        r="30"
+        stroke={isDark ? "#38BDF8" : "#0A0F14"}
+        strokeOpacity="0.25"
+        strokeWidth="9"
+      />
+      <circle
+        cx="115"
+        cy="48"
+        r="30"
+        stroke={isDark ? "#7DD3FC" : "#0284C7"}
+        strokeOpacity="0.28"
+        strokeWidth="9"
+      />
+      <circle
+        cx="65"
+        cy="48"
+        r="30"
+        stroke={isDark ? "#38BDF8" : "#0284C7"}
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeDasharray="62 128"
+        className="animate-spin"
+        style={{ transformOrigin: "65px 48px", animationDuration: "2.2s" }}
+      />
+      <circle cx="90" cy="48" r="5" fill={isDark ? "#38BDF8" : "#0284C7"} />
+    </svg>
+  );
+}
+
+const AUTH_HANDOFF_KEY = "cv_collab_auth_handoff";
+const AUTH_HANDOFF_TTL_MS = 5 * 60 * 1000;
+
+interface CollabAuthHandoff {
+  roomId: string;
+  theme?: "dark" | "light";
+  ticket?: string;
+  isPopup?: boolean;
+  ts: number;
+}
+
+function readAuthHandoff(): CollabAuthHandoff | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(AUTH_HANDOFF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CollabAuthHandoff;
+    if (!parsed?.roomId || typeof parsed.ts !== "number" || Date.now() - parsed.ts > AUTH_HANDOFF_TTL_MS) {
+      window.localStorage.removeItem(AUTH_HANDOFF_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeAuthHandoff(data: Omit<CollabAuthHandoff, "ts">) {
+  if (typeof window === "undefined" || !data.roomId) return;
+  try {
+    window.localStorage.setItem(AUTH_HANDOFF_KEY, JSON.stringify({ ...data, ts: Date.now() }));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function CollaborateContent() {
+  const searchParams = useSearchParams();
+  const explicitRoomId =
+    searchParams.get("roomId") || searchParams.get("room") || searchParams.get("session") || "";
+  const [handoff] = useState<CollabAuthHandoff | null>(() => (explicitRoomId ? null : readAuthHandoff()));
+  const roomId = explicitRoomId || handoff?.roomId || "";
+  const isPopupAuthParam = searchParams.get("popupAuth") === "1";
+  const [isPopupAuth] = useState(() => {
+    if (isPopupAuthParam) return true;
+    if (typeof window !== "undefined" && roomId) {
+      try {
+        if (window.localStorage.getItem("cv_collab_pending_popup") === roomId) return true;
+      } catch {
+        // ignore storage failure
+      }
+    }
+    return Boolean(!explicitRoomId && handoff?.isPopup);
+  });
+  const isInIframe = typeof window !== "undefined" && window.self !== window.top;
+  const { signOut } = useClerk();
+  const ticketRef = useRef("");
+  const [ticketValue, setTicketValue] = useState(() => {
+    if (typeof window === "undefined" || !roomId) return "";
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const fromHash = fragment.get("ticket") || "";
+    if (fromHash) {
+      ticketRef.current = fromHash;
+      return fromHash;
+    }
+    try {
+      const fromSession = window.sessionStorage.getItem(`cv_collab_ticket:${roomId}`) || "";
+      if (fromSession) {
+        ticketRef.current = fromSession;
+        return fromSession;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (handoff?.roomId === roomId && handoff.ticket) {
+      ticketRef.current = handoff.ticket;
+      return handoff.ticket;
+    }
+    return "";
+  });
+  const { isAuthenticated, isLoading } = useConvexAuth();
+  const [joinError, setJoinError] = useState("");
+  const [authStalled, setAuthStalled] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const paramTheme = searchParams.get("theme");
+    if (paramTheme === "light" || paramTheme === "dark") return paramTheme;
+    if (handoff?.theme === "light" || handoff?.theme === "dark") return handoff.theme;
+    if (typeof window !== "undefined") {
+      const saved = window.localStorage.getItem("connectvee_theme");
+      if (saved === "light" || saved === "dark") return saved;
+    }
+    return "dark";
+  });
+
+  useEffect(() => {
+    const paramTheme = searchParams.get("theme");
+    if (paramTheme === "light" || paramTheme === "dark") {
+      setTheme(paramTheme);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem("connectvee_theme", theme);
+    } catch {
+      // ignore storage failure
+    }
+  }, [theme]);
+
+  const [joinedSession, setJoinedSession] = useState<{
+    meetingId: Id<"meetings">;
+    oderId: string;
+    userName: string;
+    meetingCode: string;
+  } | null>(null);
+
+  // Extract & persist room ticket across React StrictMode double mounts and Clerk redirects before clearing hash
+  useEffect(() => {
+    if (!roomId) return;
+    const storageKey = `cv_collab_ticket:${roomId}`;
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const fromHash = fragment.get("ticket");
+    let resolvedTicket = ticketRef.current || "";
+    if (fromHash) {
+      resolvedTicket = fromHash;
+      try {
+        window.sessionStorage.setItem(storageKey, fromHash);
+      } catch {
+        // ignore storage errors
+      }
+    } else if (!resolvedTicket) {
+      try {
+        resolvedTicket = window.sessionStorage.getItem(storageKey) || "";
+      } catch {
+        // ignore storage errors
+      }
+      if (!resolvedTicket && handoff?.roomId === roomId && handoff.ticket) {
+        resolvedTicket = handoff.ticket;
+        try {
+          window.sessionStorage.setItem(storageKey, resolvedTicket);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+    if (resolvedTicket) {
+      ticketRef.current = resolvedTicket;
+      setTicketValue(resolvedTicket);
+    }
+    const urlParams = new URLSearchParams(window.location.search);
+    let urlChanged = false;
+    if (!urlParams.get("roomId")) {
+      urlParams.set("roomId", roomId);
+      urlParams.delete("room");
+      urlParams.delete("session");
+      urlChanged = true;
+    }
+    if (!urlParams.get("theme") && theme) {
+      urlParams.set("theme", theme);
+      urlChanged = true;
+    }
+    if (isPopupAuth && !urlParams.get("popupAuth")) {
+      urlParams.set("popupAuth", "1");
+      urlChanged = true;
+    }
+    if (fromHash || urlChanged) {
+      const qs = urlParams.toString();
+      history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+    }
+  }, [roomId, theme, isPopupAuth, handoff]);
+
+  // Prevent infinite "Syncing room collaboration..." if third-party iframe cookies / Clerk auth or session init stalls
+  useEffect(() => {
+    if (joinedSession) {
+      setAuthStalled(false);
+      return;
+    }
+    const timer = setTimeout(() => setAuthStalled(true), isLoading ? 6000 : 8000);
+    return () => clearTimeout(timer);
+  }, [isLoading, joinedSession, retry]);
+
+  useEffect(() => {
+    setJoinedSession(null);
+  }, [roomId, retry]);
+
+  useEffect(() => {
+    if (!roomId || !isPopupAuth) return;
+    writeAuthHandoff({ roomId, theme, ticket: ticketValue || ticketRef.current || undefined, isPopup: true });
+    try {
+      window.localStorage.setItem("cv_collab_pending_popup", roomId);
+    } catch { /* ignore */ }
+  }, [isPopupAuth, roomId, theme, ticketValue]);
+
+  useEffect(() => {
+    setJoinError("");
+    if (!isAuthenticated || isPopupAuth) return;
+    if (!roomId) {
+      setJoinError("No meeting room ID supplied.");
+      return;
+    }
+    let active = true;
+    async function initSession() {
+      const storageKey = `cv_collab_ticket:${roomId}`;
+      const fragment = new URLSearchParams(window.location.hash.slice(1));
+      const ticket =
+        fragment.get("ticket") ||
+        ticketRef.current ||
+        (() => {
+          try {
+            return window.sessionStorage.getItem(storageKey) || "";
+          } catch {
+            return "";
+          }
+        })();
+      if (ticket) ticketRef.current = ticket;
+      if (!ticket) {
+        if (active) setJoinError("Waiting for room admission ticket. Retry from the meeting room.");
+        return;
+      }
+
+      try {
+        const response = await fetch("/api/meeting-admission", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ roomId, ticket }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(12000),
+        });
+        const res = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(res?.error || `Collaboration admission failed (${response.status}).`);
+        }
+        if (active) {
+          setJoinedSession(res);
+          setJoinError("");
+          try { window.localStorage.removeItem(AUTH_HANDOFF_KEY); } catch { /* ignore */ }
+        }
+      } catch (err) {
+        if (active) {
+          setJoinedSession((prev) => prev ?? null);
+          setJoinError(
+            err instanceof Error && err.message
+              ? err.message
+              : "Could not join collaboration. Check that the host has opened it.",
+          );
+        }
+      }
+    }
+    void initSession();
+    const renewal = setInterval(initSession, 10_000);
+    return () => {
+      active = false;
+      clearInterval(renewal);
+    };
+  }, [roomId, isAuthenticated, isPopupAuth, retry]);
+
+  const activeTicket = ticketValue || ticketRef.current;
+
+  const standaloneUrl =
+    typeof window !== "undefined"
+      ? `${window.location.pathname}${(() => {
+          const p = new URLSearchParams(window.location.search);
+          p.delete("popupAuth");
+          if (roomId && !p.get("roomId")) p.set("roomId", roomId);
+          if (theme && !p.get("theme")) p.set("theme", theme);
+          const qs = p.toString();
+          return qs ? `?${qs}` : "";
+        })()}${activeTicket ? `#ticket=${encodeURIComponent(activeTicket)}` : ""}`
+      : "";
+
+  const popupAuthUrl =
+    typeof window !== "undefined"
+      ? (() => {
+          const p = new URLSearchParams(window.location.search);
+          p.set("popupAuth", "1");
+          if (roomId && !p.get("roomId")) p.set("roomId", roomId);
+          if (theme && !p.get("theme")) p.set("theme", theme);
+          return `${window.location.pathname}?${p.toString()}${activeTicket ? `#ticket=${encodeURIComponent(activeTicket)}` : ""}`;
+        })()
+      : "";
+
+  const popupReturnUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}${popupAuthUrl.split("#")[0]}`
+      : "";
+
+  const standaloneReturnUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}${standaloneUrl.split("#")[0]}`
+      : "";
+
+  useEffect(() => {
+    if (!isPopupAuth || !isAuthenticated) return;
+    try {
+      window.localStorage.removeItem("cv_collab_pending_popup");
+      window.localStorage.setItem("cv_collab_auth_sync", JSON.stringify({ roomId, ts: Date.now() }));
+    } catch { /* ignore */ }
+    try {
+      const bc = new BroadcastChannel("cv-collab-auth");
+      bc.postMessage({ type: "cv-collab-auth-complete", roomId });
+      bc.close();
+    } catch { /* ignore */ }
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: "cv-collab-auth-complete", roomId }, window.location.origin);
+      }
+    } catch { /* ignore */ }
+    const t = setTimeout(() => {
+      try { window.close(); } catch { /* ignore */ }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [isPopupAuth, isAuthenticated, roomId]);
+
+  useEffect(() => {
+    if (!isInIframe || isAuthenticated) return;
+    const refreshAuth = () => {
+      window.location.reload();
+    };
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel("cv-collab-auth");
+      bc.onmessage = (ev) => {
+        if (ev.data?.type === "cv-collab-auth-complete") refreshAuth();
+      };
+    } catch { /* ignore */ }
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === "cv_collab_auth_sync" && ev.newValue) refreshAuth();
+    };
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin === window.location.origin && ev.data?.type === "cv-collab-auth-complete") {
+        refreshAuth();
+      }
+    };
+    const onFocus = () => {
+      setRetry((v) => v + 1);
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("message", onMessage);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      if (bc) bc.close();
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isInIframe, isAuthenticated]);
+
+  const toggleThemeButton = (
+    <button
+      type="button"
+      onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+      aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+      className="fixed bottom-3 right-3 z-50 px-3 py-1.5 rounded-full text-xs font-semibold border border-border bg-card/90 text-foreground backdrop-blur shadow-md hover:opacity-90 cursor-pointer"
+    >
+      {theme === "dark" ? "Light" : "Dark"}
+    </button>
+  );
+
+  if (isPopupAuth && !isInIframe) {
+    const isDark = theme === "dark";
+    return (
+      <div className="w-full min-h-screen bg-background text-foreground flex items-center justify-center p-4">
+        {toggleThemeButton}
+        {!isLoading && !isAuthenticated ? (
+          <div className="flex flex-col items-center gap-3">
+            <p className="text-xs text-muted-foreground">
+              Sign in with your ConnectVee participant Clerk account to open the shared room document.
+            </p>
+            <SignIn
+              routing="hash"
+              forceRedirectUrl={popupReturnUrl}
+              fallbackRedirectUrl={popupReturnUrl}
+              signUpForceRedirectUrl={popupReturnUrl}
+              signUpFallbackRedirectUrl={popupReturnUrl}
+            />
+          </div>
+        ) : isAuthenticated ? (
+          <div className="max-w-sm w-full rounded-[24px] border border-border bg-card p-6 text-center shadow-lg space-y-3">
+            <CollaborateInfinitySpinner isDark={isDark} />
+            <h2 className="text-base font-semibold text-foreground">Authentication Complete</h2>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Returning to the shared document in your meeting room...
+            </p>
+            {standaloneUrl && (
+              <a
+                href={standaloneUrl}
+                onClick={() => {
+                  try { window.localStorage.removeItem("cv_collab_pending_popup"); } catch { /* ignore */ }
+                }}
+                className="inline-block w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+              >
+                Open Shared Document Here
+              </a>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5 text-center">
+            <CollaborateInfinitySpinner isDark={isDark} />
+            <p className="text-xs text-muted-foreground">Completing Clerk sign-in...</p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (!isAuthenticated || !joinedSession) {
+    const isDark = theme === "dark";
+    return (
+      <div className="w-full h-screen bg-background text-foreground flex items-center justify-center p-4">
+        {toggleThemeButton}
+        <div className="max-w-sm w-full rounded-[24px] border border-border bg-card p-6 text-center shadow-lg space-y-3.5">
+          {!isLoading && !isAuthenticated ? (
+            <>
+              <CollaborateInfinitySpinner isDark={isDark} />
+              <h2 className="text-base font-semibold text-foreground">
+                Sign in to Collaborate
+              </h2>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Authenticate with Clerk to view shared documents and request edit access in this room.
+              </p>
+              {isInIframe ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (roomId) {
+                      writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: true });
+                      try { window.localStorage.setItem("cv_collab_pending_popup", roomId); } catch { /* ignore */ }
+                    }
+                    const win = window.open(
+                      popupAuthUrl || standaloneUrl,
+                      "connectvee-collab-auth",
+                      "popup=yes,width=520,height=720",
+                    );
+                    if (!win && standaloneUrl) {
+                      writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: false });
+                      window.open(standaloneUrl, "_blank", "noopener,noreferrer");
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
+                >
+                  Sign in to open collaboration
+                </button>
+              ) : (
+                <SignInButton
+                  mode="modal"
+                  forceRedirectUrl={standaloneReturnUrl || undefined}
+                  fallbackRedirectUrl={standaloneReturnUrl || undefined}
+                  signUpForceRedirectUrl={standaloneReturnUrl || undefined}
+                  signUpFallbackRedirectUrl={standaloneReturnUrl || undefined}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (roomId) {
+                        writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: false });
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
+                  >
+                    Sign in to open collaboration
+                  </button>
+                </SignInButton>
+              )}
+              {standaloneUrl && (
+                <a
+                  href={standaloneUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => {
+                    if (roomId) {
+                      writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: false });
+                    }
+                  }}
+                  className="block text-[11px] text-primary hover:underline pt-1"
+                >
+                  Or open collaboration in a new tab
+                </a>
+              )}
+            </>
+          ) : joinError ? (
+            <div role="alert" className="space-y-3">
+              <h2 className="text-sm font-semibold text-destructive">Collaboration Sync Unavailable</h2>
+              <p className="text-xs text-muted-foreground leading-relaxed">{joinError}</p>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  className="w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
+                  onClick={() => setRetry((value) => value + 1)}
+                >
+                  Retry Connection
+                </button>
+                {(joinError.toLowerCase().includes("already linked") ||
+                  joinError.toLowerCase().includes("identity mismatch")) && (
+                  <button
+                    type="button"
+                    className="w-full py-2 px-4 rounded-full border border-border text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+                    onClick={() => {
+                      void signOut().then(() => setRetry((value) => value + 1));
+                    }}
+                  >
+                    Switch Clerk Account
+                  </button>
+                )}
+                {standaloneUrl && (
+                  <a
+                    href={standaloneUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full py-2 px-4 rounded-full border border-border text-xs font-medium text-foreground hover:bg-muted"
+                  >
+                    Open in New Tab
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : authStalled ? (
+            <div role="alert" className="space-y-3">
+              <h2 className="text-sm font-semibold text-foreground">Authentication Taking Longer Than Expected</h2>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Browser iframe cookie restrictions may be blocking Clerk session initialization. Retry or open in a dedicated tab.
+              </p>
+              <div className="flex flex-col gap-2">
+                {isInIframe && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (roomId) {
+                        writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: true });
+                        try { window.localStorage.setItem("cv_collab_pending_popup", roomId); } catch { /* ignore */ }
+                      }
+                      const win = window.open(
+                        popupAuthUrl || standaloneUrl,
+                        "connectvee-collab-auth",
+                        "popup=yes,width=520,height=720",
+                      );
+                      if (!win && standaloneUrl) {
+                        writeAuthHandoff({ roomId, theme, ticket: activeTicket || undefined, isPopup: false });
+                        window.open(standaloneUrl, "_blank", "noopener,noreferrer");
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
+                  >
+                    Sign in in Popup Window
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`w-full py-2.5 px-4 rounded-full text-xs font-semibold cursor-pointer ${
+                    isInIframe
+                      ? "border border-border text-foreground hover:bg-muted"
+                      : "bg-primary text-primary-foreground hover:opacity-95"
+                  }`}
+                  onClick={() => setRetry((value) => value + 1)}
+                >
+                  Retry Sync
+                </button>
+                {standaloneUrl && (
+                  <a
+                    href={standaloneUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full py-2 px-4 rounded-full border border-border text-xs font-medium text-foreground hover:bg-muted"
+                  >
+                    Open in New Tab
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5 py-2">
+              <CollaborateInfinitySpinner isDark={isDark} />
+              <p className="text-xs font-medium text-muted-foreground">Syncing room collaboration...</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full h-screen bg-background text-foreground">
+      {toggleThemeButton}
+      <CollaborationRoom
+        sessionId={roomId}
+        meetingId={joinedSession.meetingId}
+        meetingCode={joinedSession.meetingCode}
+        oderId={joinedSession.oderId}
+        userName={joinedSession.userName}
+        onLeave={() => {}}
+      />
+    </div>
+  );
+}
+
+export default function CollaboratePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="w-full h-screen bg-background flex items-center justify-center">
+          <div className="text-muted-foreground text-sm animate-pulse">Loading collaboration...</div>
+        </div>
+      }
+    >
+      <CollaborateContent />
+    </Suspense>
+  );
+}

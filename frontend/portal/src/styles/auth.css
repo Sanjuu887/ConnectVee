@@ -1,0 +1,292 @@
+/* ==========================================================================
+   CONNECTVEE AUTHENTICATION STUDIO & CINEMATIC EXPERIENCE
+   Matches the landing page Light Studio (#E8EDF2 / #DCE3EA / #0A0F14 / #6CE5FF)
+   and Dark Cinematic (#04070B / #080D14 / #FFFFFF / #38BDF8) themes without
+   modifying --cv-* variables used by Dashboard.jsx.
+   ========================================================================== */
+
+.cv-auth-shell {
+  font-family: "Switzer", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.cv-auth-shell[data-auth-theme="light"] {
+  --auth-stage-bg: radial-gradient(78% 68% at 50% 42%, #f5f8fb 0%, #e8edf2 54%, #cfd8e3 100%);
+  --auth-form-panel-bg: linear-gradient(180deg, #e8edf2 0%, #dce3ea 100%);
+  --auth-card-bg: rgba(255, 255, 255, 0.84);
+  --auth-surface-subtle: rgba(255, 255, 255, 0.68);
+  --auth-input-bg: rgba(255, 255, 255, 0.96);
+  --auth-border: rgba(10, 15, 20, 0.12);
+  --auth-border-strong: rgba(255, 255, 255, 0.95);
+  --auth-text: #0a0f14;
+  --auth-muted: #5a6572;
+  --auth-subtle: #64707e;
+  --auth-cyan: #0284c7;
+  --auth-cyan-accent: #6ce5ff;
+  --auth-watermark: rgba(10, 15, 20, 0.068);
+  --auth-ring: rgba(10, 15, 20, 0.085);
+  --auth-btn-bg: #0a0f14;
+  --auth-btn-text: #ffffff;
+  --auth-btn-hover: #141c24;
+  --auth-badge-bg: #6ce5ff;
+  --auth-badge-ink: #0a0f14;
+  --auth-shadow:
+    0 24px 60px -22px rgba(10, 15, 20, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.cv-auth-shell[data-auth-theme="dark"] {
+  --auth-stage-bg: radial-gradient(72% 60% at 50% 42%, rgba(16, 40, 68, 0.56) 0%, #080d14 55%, #04070b 100%);
+  --auth-form-panel-bg: linear-gradient(180deg, #060a10 0%, #04070b 100%);
+  --auth-card-bg: rgba(8, 13, 20, 0.88);
+  --auth-surface-subtle: rgba(255, 255, 255, 0.045);
+  --auth-input-bg: rgba(4, 7, 11, 0.92);
+  --auth-border: rgba(255, 255, 255, 0.12);
+  --auth-border-strong: rgba(125, 211, 252, 0.24);
+  --auth-text: #ffffff;
+  --auth-muted: #94a3b8;
+  --auth-subtle: #64748b;
+  --auth-cyan: #38bdf8;
+  --auth-cyan-accent: #38bdf8;
+  --auth-watermark: rgba(125, 211, 252, 0.075);
+  --auth-ring: rgba(125, 211, 252, 0.14);
+  --auth-btn-bg: #38bdf8;
+  --auth-btn-text: #04070b;
+  --auth-btn-hover: #7dd3fc;
+  --auth-badge-bg: #04070b;
+  --auth-badge-ink: #38bdf8;
+  --auth-shadow:
+    0 28px 72px -22px rgba(0, 0, 0, 0.86),
+    0 0 38px -18px rgba(56, 189, 248, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.cv-auth-display {
+  font-family: "Clash Grotesk", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.cv-auth-mono {
+  font-family: "Martian Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cv-auth-glass-card {
+  background: var(--auth-card-bg);
+  border: 1px solid var(--auth-border-strong);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  box-shadow: var(--auth-shadow);
+  animation: cv-auth-enter 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cv-auth-input {
+  width: 100%;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid var(--auth-border);
+  background: var(--auth-input-bg);
+  color: var(--auth-text);
+  font-size: 13.5px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.3s ease, color 0.3s ease;
+}
+
+.cv-auth-input::placeholder {
+  color: var(--auth-subtle);
+}
+
+.cv-auth-input:focus {
+  outline: none;
+  border-color: var(--auth-cyan);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+
+.cv-auth-primary-btn {
+  width: 100%;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 5px 5px 20px;
+  border-radius: 999px;
+  background: var(--auth-btn-bg);
+  color: var(--auth-btn-text);
+  font-family: "Martian Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, box-shadow 0.22s ease;
+}
+
+.cv-auth-primary-btn:hover:not(:disabled) {
+  background: var(--auth-btn-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -8px rgba(56, 189, 248, 0.35);
+}
+
+.cv-auth-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cv-auth-primary-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--auth-badge-bg);
+  color: var(--auth-badge-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cv-auth-primary-btn:hover:not(:disabled) .cv-auth-primary-badge {
+  transform: scale(1.06) rotate(10deg);
+}
+
+.cv-auth-oauth-btn {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--auth-border);
+  background: var(--auth-surface-subtle);
+  color: var(--auth-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+}
+
+.cv-auth-oauth-btn:hover:not(:disabled) {
+  border-color: var(--auth-cyan);
+  background: var(--auth-input-bg);
+  transform: translateY(-1px);
+}
+
+.cv-infinity-aura {
+  animation: cv-auth-aura 5.5s ease-in-out infinite;
+}
+.cv-infinity-pulse-left {
+  stroke-dasharray: 120 300;
+  animation: cv-auth-travel 4.6s linear infinite;
+}
+.cv-infinity-pulse-right {
+  stroke-dasharray: 120 300;
+  animation: cv-auth-travel-rev 4.6s linear infinite;
+}
+.cv-infinity-core-halo {
+  transform-origin: 180px 110px;
+  animation: cv-auth-core 3.6s ease-in-out infinite;
+}
+
+@keyframes cv-auth-travel {
+  from { stroke-dashoffset: 420; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes cv-auth-travel-rev {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: 420; }
+}
+@keyframes cv-auth-core {
+  0%, 100% { transform: scale(0.92); opacity: 0.78; }
+  50% { transform: scale(1.14); opacity: 1; }
+}
+@keyframes cv-auth-aura {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+
+@keyframes cv-auth-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cv-auth-flip-scene {
+  perspective: 1400px;
+}
+
+.cv-auth-flip-card {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.cv-auth-flip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.cv-auth-flip-face {
+  width: 100%;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.cv-auth-shell[data-auth-theme="light"] .cv-auth-flip-face {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.cv-auth-shell[data-auth-theme="dark"] .cv-auth-flip-face {
+  background: rgba(8, 13, 20, 0.94);
+}
+
+.cv-auth-flip-front {
+  transform: rotateY(0deg) translateZ(1px);
+}
+
+.cv-auth-flip-back {
+  transform: rotateY(180deg) translateZ(1px);
+}
+
+.cv-auth-flip-face.is-active {
+  position: relative;
+  z-index: 2;
+}
+
+.cv-auth-flip-face.is-inactive {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  max-height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-auth-glass-card,
+  .cv-infinity-aura,
+  .cv-infinity-pulse-left,
+  .cv-infinity-pulse-right,
+  .cv-infinity-core-halo {
+    animation: none !important;
+  }
+
+  .cv-auth-flip-card {
+    transition-duration: 0.01ms !important;
+  }
+}

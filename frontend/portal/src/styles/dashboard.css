@@ -1,0 +1,165 @@
+/* ==========================================================================
+   CONNECTVEE DASHBOARD — STUDIO LIGHT & CINEMATIC DARK WORKSPACE
+   Matches the landing page & authentication identity cleanly without
+   modifying unrelated routes or backend behavior.
+   ========================================================================== */
+
+.cv-dash-shell {
+  font-family: "Switzer", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.cv-dash-shell[data-dash-theme="light"] {
+  --dash-bg: #e8edf2;
+  --dash-bg-alt: #dce3ea;
+  --dash-sidebar: rgba(246, 249, 252, 0.88);
+  --dash-header: rgba(244, 247, 251, 0.86);
+  --dash-surface: #ffffff;
+  --dash-surface-subtle: #f3f6fa;
+  --dash-surface-hover: #edf2f7;
+  --dash-input-bg: #ffffff;
+  --dash-ink: #0a0f14;
+  --dash-muted: #5a6572;
+  --dash-subtle: #64707e;
+  --dash-accent: #0284c7;
+  --dash-accent-glow: #6ce5ff;
+  --dash-accent-soft: rgba(108, 229, 255, 0.2);
+  --dash-border: rgba(10, 15, 20, 0.09);
+  --dash-border-strong: rgba(10, 15, 20, 0.15);
+  --dash-btn-bg: #0a0f14;
+  --dash-btn-text: #ffffff;
+  --dash-btn-hover: #16202a;
+  --dash-badge-bg: #6ce5ff;
+  --dash-badge-ink: #0a0f14;
+  --dash-shadow: 0 12px 32px -16px rgba(10, 15, 20, 0.1), 0 1px 2px rgba(10, 15, 20, 0.04);
+  --dash-shadow-lg: 0 24px 56px -18px rgba(10, 15, 20, 0.18);
+  --dash-success: #059669;
+  --dash-success-soft: rgba(5, 150, 105, 0.12);
+  --dash-warning: #d97706;
+  --dash-warning-soft: rgba(217, 119, 6, 0.12);
+  --dash-danger: #dc2626;
+  --dash-danger-soft: rgba(220, 38, 38, 0.1);
+}
+
+.cv-dash-shell[data-dash-theme="dark"] {
+  --dash-bg: #04070b;
+  --dash-bg-alt: #080d14;
+  --dash-sidebar: rgba(8, 13, 20, 0.94);
+  --dash-header: rgba(6, 10, 16, 0.88);
+  --dash-surface: #0b111b;
+  --dash-surface-subtle: rgba(255, 255, 255, 0.035);
+  --dash-surface-hover: rgba(255, 255, 255, 0.065);
+  --dash-input-bg: #04070b;
+  --dash-ink: #ffffff;
+  --dash-muted: #94a3b8;
+  --dash-subtle: #64748b;
+  --dash-accent: #38bdf8;
+  --dash-accent-glow: #7dd3fc;
+  --dash-accent-soft: rgba(56, 189, 248, 0.14);
+  --dash-border: rgba(255, 255, 255, 0.09);
+  --dash-border-strong: rgba(125, 211, 252, 0.22);
+  --dash-btn-bg: #38bdf8;
+  --dash-btn-text: #04070b;
+  --dash-btn-hover: #7dd3fc;
+  --dash-badge-bg: #04070b;
+  --dash-badge-ink: #38bdf8;
+  --dash-shadow: 0 18px 46px -18px rgba(0, 0, 0, 0.82), 0 0 28px -18px rgba(56, 189, 248, 0.18);
+  --dash-shadow-lg: 0 28px 72px -18px rgba(0, 0, 0, 0.92), 0 0 36px -16px rgba(56, 189, 248, 0.24);
+  --dash-success: #34d399;
+  --dash-success-soft: rgba(52, 211, 153, 0.14);
+  --dash-warning: #fbbf24;
+  --dash-warning-soft: rgba(251, 191, 36, 0.14);
+  --dash-danger: #f87171;
+  --dash-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
+.cv-dash-display {
+  font-family: "Clash Grotesk", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.cv-dash-mono {
+  font-family: "Martian Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cv-dash-card {
+  background: var(--dash-surface);
+  border: 1px solid var(--dash-border);
+  box-shadow: var(--dash-shadow);
+  transition:
+    background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cv-dash-action-card {
+  background: var(--dash-surface);
+  border: 1px solid var(--dash-border);
+  box-shadow: var(--dash-shadow);
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease,
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease;
+}
+
+.cv-dash-action-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--dash-accent);
+  box-shadow: var(--dash-shadow-lg);
+}
+
+.cv-dash-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  background: var(--dash-btn-bg);
+  color: var(--dash-btn-text);
+  font-family: "Martian Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: transform 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cv-dash-primary-btn:hover:not(:disabled) {
+  background: var(--dash-btn-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -10px rgba(56, 189, 248, 0.4);
+}
+
+.cv-dash-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cv-dash-input {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--dash-border-strong);
+  background: var(--dash-input-bg);
+  color: var(--dash-ink);
+  font-size: 13.5px;
+  transition:
+    background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s ease,
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s ease;
+}
+
+.cv-dash-input::placeholder {
+  color: var(--dash-subtle);
+}
+
+.cv-dash-input:focus {
+  outline: none;
+  border-color: var(--dash-accent);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}

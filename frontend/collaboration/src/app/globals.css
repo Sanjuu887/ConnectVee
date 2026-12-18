@@ -1,0 +1,406 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family:
+    var(--font-geist-sans),
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    Arial,
+    "Noto Sans",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Font size styling for contentEditable (execCommand uses font tags) */
+font[size="1"] {
+  font-size: 8pt !important;
+}
+font[size="2"] {
+  font-size: 10pt !important;
+}
+font[size="3"] {
+  font-size: 12pt !important;
+}
+font[size="4"] {
+  font-size: 14pt !important;
+}
+font[size="5"] {
+  font-size: 18pt !important;
+}
+font[size="6"] {
+  font-size: 24pt !important;
+}
+font[size="7"] {
+  font-size: 36pt !important;
+}
+
+@layer base {
+  :root {
+    /* ConnectVee unified theme - Studio Light (#E8EDF2 bg, #FFFFFF card, #0A0F14 text, #0284C7 primary) */
+    --background: 210 26% 93%;
+    --foreground: 210 33% 6%;
+    --card: 0 0% 100%;
+    --card-foreground: 210 33% 6%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 210 33% 6%;
+    --primary: 200 98% 39%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 22% 89%;
+    --secondary-foreground: 210 24% 18%;
+    --muted: 206 33% 96%;
+    --muted-foreground: 212 12% 40%;
+    --accent: 190 100% 71%;
+    --accent-foreground: 210 33% 6%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 210 18% 84%;
+    --input: 210 20% 88%;
+    --ring: 200 98% 39%;
+    --chart-1: 200 98% 39%;
+    --chart-2: 160 84% 39%;
+    --chart-3: 36 77% 57%;
+    --chart-4: 0 84% 60%;
+    --chart-5: 212 12% 40%;
+    --radius: 0.75rem;
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 210 33% 6%;
+    --sidebar-primary: 200 98% 39%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 206 33% 96%;
+    --sidebar-accent-foreground: 210 33% 6%;
+    --sidebar-border: 210 18% 84%;
+    --sidebar-ring: 200 98% 39%;
+  }
+
+  .dark {
+    /* ConnectVee unified theme - Cinematic Dark (#04070B bg, #101824 card, #38BDF8 primary) */
+    --background: 214 47% 3%;
+    --foreground: 0 0% 100%;
+    --card: 216 38% 10%;
+    --card-foreground: 0 0% 100%;
+    --popover: 216 38% 10%;
+    --popover-foreground: 0 0% 100%;
+    --primary: 198 93% 60%;
+    --primary-foreground: 214 47% 3%;
+    --secondary: 214 38% 15%;
+    --secondary-foreground: 210 40% 96%;
+    --muted: 214 38% 15%;
+    --muted-foreground: 215 20% 65%;
+    --accent: 198 93% 60%;
+    --accent-foreground: 214 47% 3%;
+    --destructive: 0 84% 65%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 215 25% 22%;
+    --input: 215 28% 18%;
+    --ring: 198 93% 60%;
+    --chart-1: 198 93% 60%;
+    --chart-2: 160 65% 51%;
+    --chart-3: 36 77% 57%;
+    --chart-4: 0 84% 65%;
+    --chart-5: 215 20% 65%;
+    --radius: 0.75rem;
+    --sidebar-background: 216 43% 5%;
+    --sidebar-foreground: 0 0% 100%;
+    --sidebar-primary: 198 93% 60%;
+    --sidebar-primary-foreground: 214 47% 3%;
+    --sidebar-accent: 214 38% 15%;
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-border: 215 25% 22%;
+    --sidebar-ring: 198 93% 60%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  /* Elevated card style for modern look */
+  .card,
+  .site-card,
+  [data-card] {
+    background: color-mix(in srgb, hsl(var(--card)) 90%, transparent);
+    color: hsl(var(--card-foreground));
+    border-radius: var(--radius);
+    box-shadow: 0 4px 18px rgba(16, 24, 40, 0.06);
+    border: 1px solid hsl(var(--border));
+  }
+
+  a {
+    color: hsl(var(--primary));
+    text-decoration: none;
+  }
+
+  a:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
+
+.tiptap {
+  /* Link styles */
+  a {
+    @apply text-blue-600;
+    cursor: pointer;
+
+    &:hover {
+      @apply underline underline-offset-4;
+    }
+  }
+
+  /* Image specific styling */
+  img {
+    display: block;
+    height: auto;
+    margin: 1.5rem 0;
+    max-width: 100%;
+
+    &.ProseMirror-selectednode {
+      outline: 3px solid var(--primary);
+    }
+  }
+
+  /* Table-specific styling */
+  table {
+    border-collapse: collapse;
+    margin: 0;
+    overflow: hidden;
+    table-layout: fixed;
+    width: 100%;
+
+    td,
+    th {
+      border: 1px solid black;
+      box-sizing: border-box;
+      min-width: 1em;
+      padding: 6px 8px;
+      position: relative;
+      vertical-align: top;
+
+      > * {
+        margin-bottom: 0;
+      }
+    }
+
+    th {
+      background-color: #c7c7c7;
+      font-weight: bold;
+      text-align: left;
+    }
+
+    .selectedCell:after {
+      background: #959596;
+      content: "";
+      left: 0;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      pointer-events: none;
+      position: absolute;
+      z-index: 2;
+    }
+
+    .column-resize-handle {
+      background-color: var(--primary);
+      bottom: -2px;
+      pointer-events: none;
+      position: absolute;
+      right: -2px;
+      top: 0;
+      width: 4px;
+    }
+  }
+
+  .tableWrapper {
+    margin: 1.5rem 0;
+    overflow-x: auto;
+  }
+
+  &.resize-cursor {
+    cursor: ew-resize;
+    cursor: col-resize;
+  }
+
+  /* Heading styles */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    line-height: 1.1;
+    margin-top: 2.5rem;
+    text-wrap: pretty;
+  }
+
+  h1,
+  h2 {
+    margin-top: 3.5rem;
+    margin-bottom: 1.5rem;
+  }
+
+  h1 {
+    font-size: 1.4rem;
+  }
+
+  h2 {
+    font-size: 1.2rem;
+  }
+
+  h3 {
+    font-size: 1.1rem;
+  }
+
+  h4,
+  h5,
+  h6 {
+    font-size: 1rem;
+  }
+
+  /* List styles */
+  ul,
+  ol {
+    padding: 0 1rem;
+    margin: 1.25rem 1rem 1.25rem 0.4rem;
+  }
+
+  ul li {
+    list-style-type: disc;
+
+    p {
+      margin-top: 0.25em;
+      margin-bottom: 0.25em;
+    }
+  }
+
+  ol li {
+    list-style-type: decimal;
+
+    p {
+      margin-top: 0.25em;
+      margin-bottom: 0.25em;
+    }
+  }
+
+  /* Task list specific styles */
+  ul[data-type="taskList"] {
+    list-style: none;
+    margin-left: 0;
+    padding: 0;
+
+    li {
+      align-items: flex-start;
+      display: flex;
+
+      > label {
+        flex: 0 0 auto;
+        margin-right: 0.5rem;
+        user-select: none;
+      }
+
+      > div {
+        flex: 1 1 auto;
+      }
+    }
+
+    input[type="checkbox"] {
+      cursor: pointer;
+    }
+
+    ul[data-type="taskList"] {
+      margin: 0;
+    }
+  }
+}
+
+/* For mobile */
+
+.floating-threads {
+  display: none;
+}
+
+/* For desktop */
+
+.anchored-threads {
+  display: block;
+  max-width: 300px;
+  width: 100%;
+  position: absolute;
+  right: 12px;
+}
+
+@media (max-width: 640px) {
+  .floating-threads {
+    display: block;
+  }
+
+  .anchored-threads {
+    display: none;
+  }
+}
+
+div[data-radix-popper-content-wrapper] {
+  z-index: 50 !important;
+}
+
+/* LiveKit Video Conference Styles */
+[data-lk-theme="default"] {
+  --lk-bg: hsl(var(--background));
+  --lk-fg: hsl(var(--foreground));
+  --lk-border-color: hsl(var(--border));
+  --lk-control-bg: hsl(var(--muted));
+  --lk-control-hover-bg: hsl(var(--accent));
+}
+
+.lk-grid-layout {
+  gap: 8px;
+  padding: 8px;
+}
+
+.lk-participant-tile {
+  border-radius: 12px;
+  overflow: hidden;
+  background: hsl(var(--muted));
+}
+
+.lk-control-bar {
+  background: hsl(var(--background));
+  border-top: 1px solid hsl(var(--border));
+  padding: 8px 16px;
+}
+
+.lk-button {
+  border-radius: 8px;
+}
+
+.lk-button:hover {
+  background: hsl(var(--accent));
+}
+
+/* Meeting panel styles */
+.meeting-panel-enter {
+  animation: slideIn 0.2s ease-out;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

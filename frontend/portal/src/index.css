@@ -1,0 +1,170 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --cv-bg: #f7f8fc;
+  --cv-bg-elevated: #ffffff;
+  --cv-surface: #ffffff;
+  --cv-surface-hover: #eef1f8;
+  --cv-surface-muted: #f0f2f8;
+  --cv-border: #e5e8f0;
+  --cv-border-strong: #d3d8e6;
+  --cv-text: #171a2b;
+  --cv-text-muted: #525a6e;
+  --cv-text-subtle: #777f91;
+  --cv-accent: #5146e5;
+  --cv-accent-hover: #4338ca;
+  --cv-accent-soft: rgba(81, 70, 229, 0.1);
+  --cv-success: #16a36a;
+  --cv-success-soft: rgba(22, 163, 106, 0.1);
+  --cv-warning: #e6a23c;
+  --cv-warning-soft: rgba(230, 162, 60, 0.14);
+  --cv-danger: #e05252;
+  --cv-danger-soft: rgba(224, 82, 82, 0.1);
+  --cv-input-bg: #ffffff;
+  --cv-shadow: 0 8px 24px rgba(23, 26, 43, 0.06);
+  --cv-shadow-lg: 0 20px 48px rgba(23, 26, 43, 0.1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --cv-bg: #101321;
+  --cv-bg-elevated: #141829;
+  --cv-surface: #191e30;
+  --cv-surface-hover: #21273e;
+  --cv-surface-muted: #151a2b;
+  --cv-border: rgba(255, 255, 255, 0.08);
+  --cv-border-strong: rgba(255, 255, 255, 0.16);
+  --cv-text: #f4f6fb;
+  --cv-text-muted: #a4acbf;
+  --cv-text-subtle: #777f91;
+  --cv-accent: #5146e5;
+  --cv-accent-hover: #6359f0;
+  --cv-accent-soft: rgba(81, 70, 229, 0.18);
+  --cv-success: #16a36a;
+  --cv-success-soft: rgba(22, 163, 106, 0.16);
+  --cv-warning: #e6a23c;
+  --cv-warning-soft: rgba(230, 162, 60, 0.16);
+  --cv-danger: #e05252;
+  --cv-danger-soft: rgba(224, 82, 82, 0.16);
+  --cv-input-bg: #121626;
+  --cv-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  --cv-shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.48);
+}
+
+html {
+  background-color: var(--cv-bg);
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  overflow-x: hidden;
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--cv-bg);
+  color: var(--cv-text);
+  transition: background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1), color 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:where(
+  html.cv-theme-transition,
+  html.cv-theme-transition body,
+  html.cv-theme-transition main,
+  html.cv-theme-transition section,
+  html.cv-theme-transition article,
+  html.cv-theme-transition aside,
+  html.cv-theme-transition header,
+  html.cv-theme-transition footer,
+  html.cv-theme-transition nav,
+  html.cv-theme-transition div,
+  html.cv-theme-transition p,
+  html.cv-theme-transition h1,
+  html.cv-theme-transition h2,
+  html.cv-theme-transition h3,
+  html.cv-theme-transition h4,
+  html.cv-theme-transition span:not(.cv-word-fill),
+  html.cv-theme-transition a,
+  html.cv-theme-transition label,
+  html.cv-theme-transition input,
+  html.cv-theme-transition select,
+  html.cv-theme-transition textarea,
+  html.cv-theme-transition svg,
+  html.cv-theme-transition circle,
+  html.cv-theme-transition path
+) {
+  transition:
+    background-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    fill 0.3s ease,
+    stroke 0.3s ease,
+    box-shadow 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--cv-accent);
+  outline-offset: 2px;
+}
+
+@layer base {
+  :where(button, [role="button"], .cv-cta-pill, .cv-secondary-pill, .cv-nav-link) {
+    transition-property: scale, background-color, border-color, color, box-shadow, opacity, filter, transform;
+    transition-duration: 170ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :where(button:not(:disabled), [role="button"]:not([aria-disabled="true"]), .cv-cta-pill, .cv-secondary-pill):active {
+    scale: 0.97;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.35s ease-out;
+}
+
+/* Unified Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--cv-border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--cv-text-subtle);
+}
