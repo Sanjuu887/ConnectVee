@@ -48,3 +48,21 @@ logs/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Local maintenance and runtime files
+ai-services/assistant/scheduled_meetings.json
+.pytest_cache/
+.ruff_cache/
+/backend/uploads/
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+.env.*
+!.env.example
+/tests/integration/.backend-smoke-*/
+
+# Temporary backend smoke-test folders
+/tests/.backend-smoke-*/
+
+.inclusive-cache/

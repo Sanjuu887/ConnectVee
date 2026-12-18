@@ -1,22 +1,29 @@
 {
-  "name": "connectvee_prototype",
+  "name": "connectvee",
   "version": "1.0.0",
-  "description": "ConnectVee Prototype — Login/Signup linked to Collaboration Meeting Dashboard",
+  "description": "ConnectVee integrated meeting application",
   "private": true,
   "scripts": {
-    "predev": "node scripts/kill-ports.js",
-    "dev": "concurrently --names \"LOGIN,MEETING-UI,BACKEND,REWIND,AI,COLLAB\" --prefix-colors \"cyan,green,yellow,magenta,blue,white\" \"npm run dev:login\" \"npm run dev:meeting\" \"npm run dev:backend\" \"npm run dev:rewind\" \"npm run dev:ai\" \"npm run dev:collab\"",
-    "dev:login": "cd firstlandpageloginpageint && npx vite --host --port 5173 --force",
-    "dev:meeting": "cd integrated_collab_rewind/integrated_collab_overlay/frontend && npx vite --host --port 5174 --force",
-    "dev:backend": "cd integrated_collab_rewind/integrated_collab_overlay/backend && python main.py 2>&1",
-    "dev:rewind": "cd integrated_collab_rewind/rewind-server && node server.js",
-    "dev:ai": "cd ai-backend && node server.js",
-    "dev:collab": "cd integrated_collab_rewind/integrated_collab_overlay/collab && npx next dev --hostname 0.0.0.0 --port 3000",
-    "install:all": "cd firstlandpageloginpageint && npm install && cd ../integrated_collab_rewind/integrated_collab_overlay/frontend && npm install && cd ../../rewind-server && npm install && cd ../../ai-backend && npm install && cd ../integrated_collab_rewind/integrated_collab_overlay/collab && npm install"
+    "dev": "concurrently --names \"LOGIN,MEETING-UI,BACKEND,AI,COLLAB\" --prefix-colors \"cyan,green,yellow,blue,white\" \"npm run dev:login\" \"npm run dev:meeting\" \"npm run dev:backend\" \"npm run dev:ai\" \"npm run dev:collab\"",
+    "dev:login": "npm --prefix frontend/portal run dev -- --host --port 5173 --strictPort",
+    "dev:meeting": "npm --prefix frontend/meeting run dev -- --host --port 5174 --strictPort",
+    "dev:backend": "cd backend && python main.py",
+    "dev:ai": "cd ai-services/assistant && node server.js",
+    "dev:collab": "cd frontend/collaboration && node node_modules/next/dist/bin/next dev --hostname 0.0.0.0 --port 3000",
+    "install:all": "npm --prefix frontend/portal ci && npm --prefix frontend/meeting ci && npm --prefix ai-services/assistant ci && npm --prefix frontend/collaboration ci --legacy-peer-deps",
+    "test:backend": "python -B tests/integration/run_backend_smoke.py",
+    "test:meeting": "npm --prefix frontend/meeting test",
+    "test:security": "cd frontend/collaboration && node --test tests/collaboration-permissions.test.cjs",
+    "test:e2e": "node tests/e2e/meeting_consent_browser.mjs --isolated-services --inclusive",
+    "test:assistant": "cd ai-services/assistant && node --test assistantRequest.test.js",
+    "build:portal": "npm --prefix frontend/portal run build",
+    "build:meeting": "npm --prefix frontend/meeting run build",
+    "build:collaboration": "npm --prefix frontend/collaboration run build"
   },
   "dependencies": {
     "concurrently": "^8.2.2",
-    "lucide-react": "^0.577.0"
+    "lucide-react": "^0.577.0",
+    "puppeteer-core": "^25.3.0"
   },
   "devDependencies": {
     "selfsigned": "^5.5.0"
