@@ -1,10 +1,25 @@
 "use client";
 
-import { ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import { ReactNode, useCallback, useEffect, useRef } from "react";
 import { ConvexProviderWithAuth, ConvexReactClient } from "convex/react";
 
+let bridgeClient: ConvexReactClient | null = null;
+let bridgeClientUrl: string | null = null;
+
+export function getBridgeConvexClient(
+  url: string = process.env.NEXT_PUBLIC_CONVEX_URL!,
+): ConvexReactClient {
+  if (!bridgeClient || bridgeClientUrl !== url) {
+    bridgeClient = new ConvexReactClient(url);
+    bridgeClientUrl = url;
+  }
+  return bridgeClient;
+}
+
 // Dedicated in-memory Convex client for embedded iframe ticket authentication.
-// Never stores bridge JWTs in cookies or localStorage, and never affects Clerk routes.
+// Never stores bridge JWTs in cookies or localStorage, never affects Clerk routes,
+// and never calls client.close() during React rerenders, StrictMode remounts, or
+// auth transitions (ConvexProviderWithAuth already manages setAuth/clearAuth).
 export function BridgeConvexProvider({
   token,
   refreshToken,
@@ -15,34 +30,45 @@ export function BridgeConvexProvider({
   children: ReactNode;
 }) {
   const tokenRef = useRef(token);
+  const refreshTokenRef = useRef(refreshToken);
+
+  tokenRef.current = token;
+  refreshTokenRef.current = refreshToken;
+
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
 
-  const client = useMemo(() => new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!), []);
   useEffect(() => {
-    return () => {
-      void client.close();
-    };
-  }, [client]);
+    refreshTokenRef.current = refreshToken;
+  }, [refreshToken]);
+
+  const client = getBridgeConvexClient();
+
+  const fetchAccessToken = useCallback(
+    async ({ forceRefreshToken }: { forceRefreshToken: boolean }) => {
+      if (forceRefreshToken) {
+        const fresh = await refreshTokenRef.current().catch(() => null);
+        if (fresh) {
+          tokenRef.current = fresh;
+          return fresh;
+        }
+        return null;
+      }
+      return tokenRef.current || null;
+    },
+    [],
+  );
+
+  const isAuthenticated = Boolean(token);
 
   const useBridgeAuth = useCallback(
     () => ({
       isLoading: false,
-      isAuthenticated: Boolean(tokenRef.current),
-      fetchAccessToken: async ({ forceRefreshToken }: { forceRefreshToken: boolean }) => {
-        if (forceRefreshToken) {
-          const fresh = await refreshToken().catch(() => null);
-          if (fresh) {
-            tokenRef.current = fresh;
-            return fresh;
-          }
-          return null;
-        }
-        return tokenRef.current || null;
-      },
+      isAuthenticated,
+      fetchAccessToken,
     }),
-    [refreshToken],
+    [isAuthenticated, fetchAccessToken],
   );
 
   return (
