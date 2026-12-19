@@ -9,6 +9,18 @@ import {
   resolveIsPopupAuth,
   shouldReloadOnPopupAuthSync,
 } from "./auth-flow";
+import {
+  AdmissionRequestError,
+  HEARTBEAT_INTERVAL_MS,
+  MAX_AUTH_RECOVERY_ATTEMPTS,
+  MAX_CONSECUTIVE_HEARTBEAT_FAILURES,
+  getRecoveryBackoffMs,
+  isFatalAdmissionStatus,
+  isSameJoinedSession,
+  parseJwtExpMs,
+  runWithTransientRetry,
+  shouldKeepSessionAliveOnHeartbeatError,
+} from "./bridge-recovery";
 import { useConvexAuth } from "convex/react";
 import { SignIn, SignInButton, useClerk } from "@clerk/nextjs";
 import { useIsClerkBypassed } from "@/components/convex-client-provider";
@@ -822,8 +834,10 @@ function CollaborateEmbeddedContent() {
     return "dark";
   });
   const [joinError, setJoinError] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
   const [retry, setRetry] = useState(0);
   const [bridgeToken, setBridgeToken] = useState("");
+  const [authEpoch, setAuthEpoch] = useState(0);
   const bridgeTokenRef = useRef("");
   const [joinedSession, setJoinedSession] = useState<{
     meetingId: Id<"meetings">;
@@ -831,6 +845,28 @@ function CollaborateEmbeddedContent() {
     userName: string;
     meetingCode: string;
   } | null>(null);
+  const joinedSessionRef = useRef<typeof joinedSession>(null);
+  const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
+  const lastAdmissionErrorRef = useRef<{ status: number; fatal: boolean; message: string } | null>(null);
+  const consecutiveHeartbeatFailuresRef = useRef(0);
+  const authRecoveryAttemptsRef = useRef(0);
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    joinedSessionRef.current = joinedSession;
+  }, [joinedSession]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (recoveryTimerRef.current) {
+        clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const paramTheme = searchParams.get("theme");
@@ -882,35 +918,89 @@ function CollaborateEmbeddedContent() {
     });
     const res = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(res?.error || `Collaboration admission failed (${response.status}).`);
+      const message = res?.error || `Collaboration admission failed (${response.status}).`;
+      throw new AdmissionRequestError(message, response.status, isFatalAdmissionStatus(response.status));
     }
     return res;
   }, []);
 
-  const refreshBridgeToken = React.useCallback(async (): Promise<string | null> => {
-    const ticket = ticketRef.current || ticketValue;
-    if (!roomId || !ticket) return null;
-    try {
-      const res = await requestAdmission(roomId, ticket);
-      if (typeof res?.bridgeToken === "string" && res.bridgeToken) {
-        bridgeTokenRef.current = res.bridgeToken;
-        setBridgeToken(res.bridgeToken);
-        setJoinedSession({
-          meetingId: res.meetingId,
-          oderId: res.oderId,
-          userName: res.userName,
-          meetingCode: res.meetingCode,
-        });
-        return res.bridgeToken;
-      }
-      return null;
-    } catch {
-      return null;
+  const applyAdmissionSession = React.useCallback((res: any) => {
+    if (typeof res?.bridgeToken !== "string" || !res.bridgeToken) {
+      throw new AdmissionRequestError(
+        "Embedded collaboration token unavailable. Reopen Collaboration from the meeting room.",
+        502,
+        false,
+      );
     }
-  }, [roomId, ticketValue, requestAdmission]);
+    bridgeTokenRef.current = res.bridgeToken;
+    setBridgeToken((prev) => (prev === res.bridgeToken ? prev : res.bridgeToken));
+    const nextSession = {
+      meetingId: res.meetingId as Id<"meetings">,
+      oderId: res.oderId as string,
+      userName: res.userName as string,
+      meetingCode: res.meetingCode as string,
+    };
+    setJoinedSession((prev) => (isSameJoinedSession(prev, nextSession) ? prev : nextSession));
+    joinedSessionRef.current = nextSession;
+    consecutiveHeartbeatFailuresRef.current = 0;
+    authRecoveryAttemptsRef.current = 0;
+    lastAdmissionErrorRef.current = null;
+    setJoinError("");
+    setRecoveryError("");
+    return res.bridgeToken as string;
+  }, []);
+
+  const refreshBridgeToken = React.useCallback(async (): Promise<string | null> => {
+    const ticket = ticketRef.current;
+    if (!roomId || !ticket) return null;
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+    const promise = (async () => {
+      try {
+        const res = await runWithTransientRetry(
+          () => requestAdmission(roomId, ticketRef.current || ticket),
+          {
+            shouldAbort: () => unmountedRef.current,
+            onRetry: (attempt, delayMs, err) => {
+              console.warn("[CollaborateEmbedded] Transient token refresh failure; retrying", {
+                attempt,
+                delayMs,
+                status: err instanceof AdmissionRequestError ? err.status : 0,
+              });
+            },
+          },
+        );
+        if (unmountedRef.current) return null;
+        const freshToken = applyAdmissionSession(res);
+        const expMs = parseJwtExpMs(freshToken);
+        console.info("[CollaborateEmbedded] Refreshed bridge JWT", {
+          expiresInSeconds: expMs ? Math.round((expMs - Date.now()) / 1000) : null,
+        });
+        return freshToken;
+      } catch (err) {
+        const status = err instanceof AdmissionRequestError ? err.status : 0;
+        const fatal = err instanceof AdmissionRequestError ? err.fatal : false;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not refresh collaboration session.";
+        lastAdmissionErrorRef.current = { status, fatal, message };
+        console.warn("[CollaborateEmbedded] Bridge JWT refresh failed", { status, fatal, message });
+        return null;
+      } finally {
+        refreshInFlightRef.current = null;
+      }
+    })();
+    refreshInFlightRef.current = promise;
+    return promise;
+  }, [roomId, requestAdmission, applyAdmissionSession]);
 
   useEffect(() => {
     setJoinError("");
+    setRecoveryError("");
+    consecutiveHeartbeatFailuresRef.current = 0;
+    authRecoveryAttemptsRef.current = 0;
     if (!roomId) {
       setJoinError("No meeting room ID supplied.");
       return;
@@ -930,53 +1020,130 @@ function CollaborateEmbeddedContent() {
     }
     ticketRef.current = ticket;
     let active = true;
-    async function initSession() {
+
+    async function runLeaseHeartbeat(isInitial: boolean) {
       try {
         const res = await requestAdmission(roomId, ticketRef.current || ticket);
         if (!active) return;
-        if (typeof res?.bridgeToken !== "string" || !res.bridgeToken) {
-          throw new Error("Embedded collaboration token unavailable. Reopen Collaboration from the meeting room.");
-        }
-        bridgeTokenRef.current = res.bridgeToken;
-        setBridgeToken(res.bridgeToken);
-        setJoinedSession({
-          meetingId: res.meetingId,
-          oderId: res.oderId,
-          userName: res.userName,
-          meetingCode: res.meetingCode,
-        });
-        setJoinError("");
+        applyAdmissionSession(res);
       } catch (err) {
-        if (active) {
-          bridgeTokenRef.current = "";
-          setBridgeToken("");
-          setJoinedSession(null);
-          setJoinError(
-            err instanceof Error && err.message
-              ? err.message
-              : "Could not join collaboration. Check that the host has opened it.",
-          );
+        if (!active) return;
+        const status = err instanceof AdmissionRequestError ? err.status : 0;
+        const fatal = err instanceof AdmissionRequestError ? err.fatal : false;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not join collaboration. Check that the host has opened it.";
+        const hasActiveSession = Boolean(joinedSessionRef.current);
+        consecutiveHeartbeatFailuresRef.current += 1;
+        const keepAlive =
+          !isInitial &&
+          shouldKeepSessionAliveOnHeartbeatError({
+            hasActiveSession,
+            fatal,
+            consecutiveFailures: consecutiveHeartbeatFailuresRef.current,
+            maxTransientFailures: MAX_CONSECUTIVE_HEARTBEAT_FAILURES,
+          });
+        console.warn("[CollaborateEmbedded] Lease heartbeat error", {
+          isInitial,
+          status,
+          fatal,
+          consecutiveFailures: consecutiveHeartbeatFailuresRef.current,
+          keepAlive,
+        });
+        if (keepAlive) {
+          return;
         }
-      }
-    }
-    void initSession();
-    const renewal = setInterval(initSession, 10_000);
-    return () => {
-      active = false;
-      clearInterval(renewal);
-    };
-  }, [roomId, retry, requestAdmission]);
-
-  const handleAuthRejected = React.useCallback(() => {
-    void refreshBridgeToken().then((fresh) => {
-      if (!fresh) {
         bridgeTokenRef.current = "";
         setBridgeToken("");
         setJoinedSession(null);
-        setJoinError("Shared workspace authentication failed or expired. Retry Connection.");
+        joinedSessionRef.current = null;
+        setJoinError(message);
       }
+    }
+
+    void runLeaseHeartbeat(true);
+    const renewal = setInterval(() => {
+      void runLeaseHeartbeat(false);
+    }, HEARTBEAT_INTERVAL_MS);
+    const handleOnline = () => {
+      if (!active) return;
+      console.info("[CollaborateEmbedded] Browser back online; renewing session");
+      void refreshBridgeToken().then((fresh) => {
+        if (active && fresh) {
+          setAuthEpoch((v) => v + 1);
+        }
+      });
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      active = false;
+      clearInterval(renewal);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [roomId, retry, requestAdmission, applyAdmissionSession, refreshBridgeToken]);
+
+  const handleAuthRejected = React.useCallback(() => {
+    if (recoveryTimerRef.current) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    const attempt = authRecoveryAttemptsRef.current;
+    if (attempt >= MAX_AUTH_RECOVERY_ATTEMPTS) {
+      const detail = lastAdmissionErrorRef.current?.message;
+      setRecoveryError(
+        detail || "Shared workspace authentication failed or expired. Retry Connection.",
+      );
+      return;
+    }
+    authRecoveryAttemptsRef.current = attempt + 1;
+    void refreshBridgeToken().then((fresh) => {
+      if (unmountedRef.current) return;
+      if (fresh) {
+        // Bump authEpoch so ConvexProviderWithAuth re-calls client.setAuth() on the singleton.
+        setAuthEpoch((v) => v + 1);
+        setRecoveryError("");
+        return;
+      }
+      const lastErr = lastAdmissionErrorRef.current;
+      if (lastErr?.fatal) {
+        setRecoveryError(
+          lastErr.message || "Collaboration access is no longer active. Reopen from the meeting room.",
+        );
+        return;
+      }
+      if (authRecoveryAttemptsRef.current >= MAX_AUTH_RECOVERY_ATTEMPTS) {
+        setRecoveryError(
+          lastErr?.message || "Could not reconnect to the shared workspace. Retry Connection.",
+        );
+        return;
+      }
+      const waitMs = getRecoveryBackoffMs(attempt);
+      console.warn("[CollaborateEmbedded] Scheduling auth recovery retry", {
+        attempt: authRecoveryAttemptsRef.current,
+        waitMs,
+      });
+      recoveryTimerRef.current = setTimeout(() => {
+        recoveryTimerRef.current = null;
+        if (!unmountedRef.current) {
+          handleAuthRejected();
+        }
+      }, waitMs);
     });
   }, [refreshBridgeToken]);
+
+  const handleManualRetry = React.useCallback(() => {
+    if (recoveryTimerRef.current) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    authRecoveryAttemptsRef.current = 0;
+    consecutiveHeartbeatFailuresRef.current = 0;
+    setRecoveryError("");
+    setJoinError("");
+    setAuthEpoch((v) => v + 1);
+    setRetry((v) => v + 1);
+  }, []);
 
   const toggleThemeButton = (
     <button
@@ -1009,10 +1176,7 @@ function CollaborateEmbeddedContent() {
                 <button
                   type="button"
                   className="w-full py-2.5 px-4 rounded-full bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 cursor-pointer"
-                  onClick={() => {
-                    setJoinError("");
-                    setRetry((v) => v + 1);
-                  }}
+                  onClick={handleManualRetry}
                 >
                   Retry Connection
                 </button>
@@ -1045,7 +1209,10 @@ function CollaborateEmbeddedContent() {
       <BridgeConvexProvider
         token={bridgeToken}
         refreshToken={refreshBridgeToken}
+        authEpoch={authEpoch}
         onAuthRejected={handleAuthRejected}
+        recoveryError={recoveryError}
+        onRetry={handleManualRetry}
       >
         <CollaborationRoom
           sessionId={roomId}
