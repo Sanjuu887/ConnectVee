@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { CollaborationRoom } from "./collaboration-room";
+import { BridgeConvexProvider } from "./bridge-convex-provider";
 import { useConvexAuth } from "convex/react";
 import { SignIn, SignInButton, useClerk } from "@clerk/nextjs";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -159,7 +160,11 @@ function CollaborateContent() {
     oderId: string;
     userName: string;
     meetingCode: string;
+    authMode?: "clerk" | "ticket";
   } | null>(null);
+  const [bridgeToken, setBridgeToken] = useState<string>("");
+  const bridgeTokenRef = useRef<string>("");
+  const ticketAttemptedRef = useRef<boolean>(false);
 
   // Extract & persist room ticket across React StrictMode double mounts and Clerk redirects before clearing hash
   useEffect(() => {
@@ -228,7 +233,51 @@ function CollaborateContent() {
 
   useEffect(() => {
     setJoinedSession(null);
+    setBridgeToken("");
+    bridgeTokenRef.current = "";
+    ticketAttemptedRef.current = false;
   }, [roomId, retry]);
+
+  const activeTicket = ticketValue || ticketRef.current;
+
+  const requestAdmission = React.useCallback(async (targetRoomId: string, ticket: string) => {
+    const response = await fetch("/api/meeting-admission", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: targetRoomId, ticket }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(12000),
+    });
+    const res = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(res?.error || `Collaboration admission failed (${response.status}).`);
+    }
+    return res;
+  }, []);
+
+  const refreshBridgeToken = React.useCallback(async (): Promise<string | null> => {
+    if (!roomId) return null;
+    const ticket = ticketRef.current || activeTicket;
+    if (!ticket) return null;
+    try {
+      const res = await requestAdmission(roomId, ticket);
+      if (typeof res?.bridgeToken === "string" && res.bridgeToken) {
+        bridgeTokenRef.current = res.bridgeToken;
+        setBridgeToken(res.bridgeToken);
+        setJoinedSession({
+          meetingId: res.meetingId,
+          oderId: res.oderId,
+          userName: res.userName,
+          meetingCode: res.meetingCode,
+          authMode: "ticket",
+        });
+        return res.bridgeToken;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [roomId, activeTicket, requestAdmission]);
 
   useEffect(() => {
     if (!roomId || !isPopupAuth) return;
@@ -240,51 +289,62 @@ function CollaborateContent() {
 
   useEffect(() => {
     setJoinError("");
-    if (!isAuthenticated || isPopupAuth) return;
+    if (isPopupAuth) return;
+
+    const storageKey = roomId ? `cv_collab_ticket:${roomId}` : "";
+    const fragment = typeof window !== "undefined" ? new URLSearchParams(window.location.hash.slice(1)) : null;
+    const resolvedTicket =
+      fragment?.get("ticket") ||
+      ticketRef.current ||
+      ticketValue ||
+      (() => {
+        if (!storageKey) return "";
+        try {
+          return window.sessionStorage.getItem(storageKey) || "";
+        } catch {
+          return "";
+        }
+      })();
+
+    // Use Clerk session when authenticated (standalone tab or allowed cookies).
+    // Otherwise, use embedded ticket authentication immediately when a signed room ticket exists.
+    const canTryTicketAuth = !isAuthenticated && Boolean(roomId && resolvedTicket) && (isInIframe || !isLoading);
+    if (!isAuthenticated && !canTryTicketAuth) return;
     if (!roomId) {
       setJoinError("No meeting room ID supplied.");
       return;
     }
-    let active = true;
-    async function initSession() {
-      const storageKey = `cv_collab_ticket:${roomId}`;
-      const fragment = new URLSearchParams(window.location.hash.slice(1));
-      const ticket =
-        fragment.get("ticket") ||
-        ticketRef.current ||
-        (() => {
-          try {
-            return window.sessionStorage.getItem(storageKey) || "";
-          } catch {
-            return "";
-          }
-        })();
-      if (ticket) ticketRef.current = ticket;
-      if (!ticket) {
-        if (active) setJoinError("Waiting for room admission ticket. Retry from the meeting room.");
-        return;
+    if (resolvedTicket) ticketRef.current = resolvedTicket;
+    if (!resolvedTicket) {
+      if (isAuthenticated) {
+        setJoinError("Waiting for room admission ticket. Retry from the meeting room.");
       }
+      return;
+    }
 
+    let active = true;
+    if (canTryTicketAuth) ticketAttemptedRef.current = true;
+
+    async function initSession() {
+      const currentTicket = ticketRef.current || resolvedTicket;
       try {
-        const response = await fetch("/api/meeting-admission", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ roomId, ticket }),
-          cache: "no-store",
-          signal: AbortSignal.timeout(12000),
-        });
-        const res = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(res?.error || `Collaboration admission failed (${response.status}).`);
+        const res = await requestAdmission(roomId, currentTicket);
+        if (!active) return;
+        if (res?.authMode === "ticket" && typeof res.bridgeToken === "string" && res.bridgeToken) {
+          bridgeTokenRef.current = res.bridgeToken;
+          setBridgeToken(res.bridgeToken);
+        } else {
+          bridgeTokenRef.current = "";
+          setBridgeToken("");
         }
-        if (active) {
-          setJoinedSession(res);
-          setJoinError("");
-          try { window.localStorage.removeItem(AUTH_HANDOFF_KEY); } catch { /* ignore */ }
-        }
+        setJoinedSession(res);
+        setJoinError("");
+        try { window.localStorage.removeItem(AUTH_HANDOFF_KEY); } catch { /* ignore */ }
       } catch (err) {
         if (active) {
-          setJoinedSession((prev) => prev ?? null);
+          bridgeTokenRef.current = "";
+          setBridgeToken("");
+          setJoinedSession(null);
           setJoinError(
             err instanceof Error && err.message
               ? err.message
@@ -299,9 +359,7 @@ function CollaborateContent() {
       active = false;
       clearInterval(renewal);
     };
-  }, [roomId, isAuthenticated, isPopupAuth, retry]);
-
-  const activeTicket = ticketValue || ticketRef.current;
+  }, [roomId, isAuthenticated, isLoading, isInIframe, isPopupAuth, ticketValue, retry, requestAdmission]);
 
   const standaloneUrl =
     typeof window !== "undefined"
@@ -450,13 +508,20 @@ function CollaborateContent() {
     );
   }
 
-  if (!isAuthenticated || !joinedSession) {
+  const hasActiveAuth = Boolean(
+    joinedSession && (isAuthenticated || (joinedSession.authMode === "ticket" && bridgeToken)),
+  );
+  const attemptingTicketAuth = Boolean(
+    !isAuthenticated && roomId && activeTicket && !joinError && (isInIframe || ticketAttemptedRef.current),
+  );
+
+  if (!hasActiveAuth) {
     const isDark = theme === "dark";
     return (
       <div className="w-full h-screen bg-background text-foreground flex items-center justify-center p-4">
         {toggleThemeButton}
         <div className="max-w-sm w-full rounded-[24px] border border-border bg-card p-6 text-center shadow-lg space-y-3.5">
-          {!isLoading && !isAuthenticated ? (
+          {!isLoading && !isAuthenticated && !attemptingTicketAuth && !joinError ? (
             <>
               <CollaborateInfinitySpinner isDark={isDark} />
               <h2 className="text-base font-semibold text-foreground">
@@ -624,17 +689,28 @@ function CollaborateContent() {
     );
   }
 
+  const activeSession = joinedSession!;
+  const roomNode = (
+    <CollaborationRoom
+      sessionId={roomId}
+      meetingId={activeSession.meetingId}
+      meetingCode={activeSession.meetingCode}
+      oderId={activeSession.oderId}
+      userName={activeSession.userName}
+      onLeave={() => {}}
+    />
+  );
+
   return (
     <div className="w-full h-screen bg-background text-foreground">
       {toggleThemeButton}
-      <CollaborationRoom
-        sessionId={roomId}
-        meetingId={joinedSession.meetingId}
-        meetingCode={joinedSession.meetingCode}
-        oderId={joinedSession.oderId}
-        userName={joinedSession.userName}
-        onLeave={() => {}}
-      />
+      {!isAuthenticated && activeSession.authMode === "ticket" && bridgeToken ? (
+        <BridgeConvexProvider token={bridgeToken} refreshToken={refreshBridgeToken}>
+          {roomNode}
+        </BridgeConvexProvider>
+      ) : (
+        roomNode
+      )}
     </div>
   );
 }

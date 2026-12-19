@@ -416,7 +416,12 @@ async def collaboration_ticket(room_id: str, request: Request):
     ticket = secrets.token_urlsafe(32)
     # One current bridge credential per participant, never usable by another room.
     room["collaboration"] = {k: v for k, v in room["collaboration"].items() if v["member"] != member["id"]}
-    room["collaboration"][digest(ticket)] = {"member": member["id"], "expires": monotonic() + GUEST_TTL}
+    room["collaboration"][digest(ticket)] = {
+        "member": member["id"],
+        "expires": monotonic() + GUEST_TTL,
+        "room_id": room_id,
+        "purpose": "collaboration-embed",
+    }
     return {"ticket": ticket}
 
 
@@ -471,27 +476,54 @@ async def collaboration_verify(room_id: str, request: Request):
         raise HTTPException(403, "Bridge authorization required")
     room = room_for(room_id)
     body = await request.json()
-    ticket, clerk = body.get("ticket"), body.get("clerk_subject")
-    if not isinstance(ticket, str) or len(ticket) > 128 or not isinstance(clerk, str) or not clerk:
+    ticket = body.get("ticket")
+    clerk = body.get("clerk_subject")
+    auth_mode = body.get("auth_mode")
+    ticket_only = auth_mode == "ticket" and not clerk
+    if not isinstance(ticket, str) or not ticket or len(ticket) > 128:
+        raise HTTPException(403, "Invalid collaboration ticket")
+    if not ticket_only and (not isinstance(clerk, str) or not clerk):
         raise HTTPException(403, "Invalid collaboration identity")
     entry = room["collaboration"].get(digest(ticket))
     member = room["members"].get(entry["member"]) if entry else None
-    if (not entry or entry["expires"] <= monotonic() or not member or member["status"] != "approved"
-            or member["expires"] <= monotonic() or member["id"] not in room["participants"]
-            or is_collab_revoked(room, member["id"])):
-        raise HTTPException(403, "Meeting membership no longer active")
-    # A single Clerk account may be linked to each admitted participant; prevent
-    # linking the same Clerk identity to two competing meeting roles.
-    if member.get("clerk_subject") not in (None, clerk) or any(
-        m["id"] != member["id"] and m.get("clerk_subject") == clerk for m in room["members"].values()
+    if (
+        not entry
+        or entry.get("room_id", room_id) != room_id
+        or entry.get("purpose", "collaboration-embed") != "collaboration-embed"
+        or entry["expires"] <= monotonic()
+        or not member
+        or member["status"] != "approved"
+        or member["expires"] <= monotonic()
+        or member["id"] not in room["participants"]
+        or is_collab_revoked(room, member["id"])
     ):
-        raise HTTPException(403, "Collaboration identity already linked")
-    member["clerk_subject"] = clerk
-    assertion = json.dumps({"room": room_id, "member": member["id"], "name": member["name"],
-                            "role": member["role"], "clerk": clerk, "exp": int(time()*1000)+10_000},
-                           separators=(",", ":"), ensure_ascii=False)
+        raise HTTPException(403, "Meeting membership no longer active")
+    if ticket_only:
+        subject = member.get("clerk_subject") or f"cv:{room_id}:{member['id']}"
+    else:
+        # A single Clerk account may be linked to each admitted participant; prevent
+        # linking the same Clerk identity to two competing meeting roles.
+        if member.get("clerk_subject") not in (None, clerk) or any(
+            m["id"] != member["id"] and m.get("clerk_subject") == clerk for m in room["members"].values()
+        ):
+            raise HTTPException(403, "Collaboration identity already linked")
+        member["clerk_subject"] = clerk
+        subject = clerk
+    assertion = json.dumps(
+        {
+            "room": room_id,
+            "member": member["id"],
+            "name": member["name"],
+            "role": member["role"],
+            "clerk": subject,
+            "purpose": "collaboration-admission",
+            "exp": int(time() * 1000) + 10_000,
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
     signature = hmac.new(secret.encode(), assertion.encode(), hashlib.sha256).hexdigest()
-    return {**public_member(member), "assertion": assertion, "signature": signature}
+    return {**public_member(member), "subject": subject, "assertion": assertion, "signature": signature}
 
 @router.post("/room/{room_id}/speech-audio")
 async def speech_audio(room_id: str, request: Request, language: str = "en-US"):

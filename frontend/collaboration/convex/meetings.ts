@@ -1,4 +1,4 @@
-import { isCurrentParticipant, requireIdentity, requireRoom } from "./roomAccess";
+import { isBridgeIdentity, isCurrentParticipant, requireClerkIdentity, requireIdentity, requireRoom } from "./roomAccess";
 import { ConvexError, v } from "convex/values";
 import { mutation, query, internalMutation, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
@@ -91,7 +91,7 @@ export const create = mutation({
     documentId: v.optional(v.id("documents")),
   },
   handler: async (ctx, args) => {
-    const user = await requireIdentity(ctx);
+    const user = await requireClerkIdentity(ctx);
     const hostId = user.subject;
     const hostName = user.name ?? "Host";
     const hostAvatar = user.pictureUrl;
@@ -206,7 +206,7 @@ export const end = mutation({
 export const join = mutation({
   args: { meetingCode: v.string() },
   handler: async (ctx, args) => {
-    const user = await requireIdentity(ctx);
+    const user = await requireClerkIdentity(ctx);
     if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(args.meetingCode))
       throw new ConvexError("Integrated rooms require verified meeting admission");
     const oderId = user.subject;
@@ -287,9 +287,13 @@ export const getOrCreate = mutation({
     try { claims = JSON.parse(proof.assertion); } catch { throw new ConvexError("Invalid meeting admission"); }
     if (!claims || user.subject !== claims.clerk || !/^[a-f0-9]{16}$/.test(claims.room) ||
         typeof claims.name !== "string" || !/^(host|guest)-[a-f0-9]{24}$/.test(claims.member) ||
-        !["host", "participant"].includes(claims.role) || !Number.isFinite(claims.exp) ||
+        !["host", "participant"].includes(claims.role) ||
+        (claims.purpose !== undefined && claims.purpose !== "collaboration-admission") ||
+        !Number.isFinite(claims.exp) ||
         claims.exp <= Date.now() || claims.exp > Date.now() + 15_000)
       throw new ConvexError("Invalid or expired meeting admission");
+    if (isBridgeIdentity(user) && (user as any).collab_room !== claims.room)
+      throw new ConvexError("Room access denied");
     const args = { meetingCode: claims.room as string, userName: claims.name as string,
       isHost: claims.role === "host", memberId: claims.member as string };
     const meetingCode = "integrated:" + args.meetingCode;
@@ -306,11 +310,53 @@ export const getOrCreate = mutation({
       });
       meeting = await ctx.db.get(id);
     }
-    if (!meeting || meeting.status === "ended" || !meeting.integratedRoom ||
-        args.isHost !== (meeting.hostId === user.subject))
+    if (!meeting || meeting.status === "ended" || !meeting.integratedRoom)
       throw new ConvexError("Room identity mismatch");
-    const participant = await ctx.db.query("meetingParticipants").withIndex("by_meeting_and_user",
+
+    let participant = await ctx.db.query("meetingParticipants").withIndex("by_meeting_and_user",
       q => q.eq("meetingId", meeting!._id).eq("oderId", user.subject)).first();
+
+    // Seamlessly promote an iframe placeholder subject ("cv:<room>:<member>") when the
+    // exact same verified participant later signs into Clerk in a standalone tab.
+    if (!participant && !user.subject.startsWith("cv:")) {
+      const roomParticipants = await ctx.db
+        .query("meetingParticipants")
+        .withIndex("by_meeting_id", (q) => q.eq("meetingId", meeting!._id))
+        .collect();
+      const placeholder = roomParticipants.find(
+        (p) => p.bridgeMemberId === args.memberId && p.oderId.startsWith("cv:"),
+      );
+      if (placeholder) {
+        const previousId = placeholder.oderId;
+        await ctx.db.patch(placeholder._id, { oderId: user.subject });
+        if (meeting.hostId === previousId && args.isHost) {
+          await ctx.db.patch(meeting._id, { hostId: user.subject });
+          meeting = { ...meeting, hostId: user.subject };
+        }
+        const files = await ctx.db
+          .query("meetingFiles")
+          .withIndex("by_meeting_id", (q) => q.eq("meetingId", meeting!._id))
+          .collect();
+        for (const f of files) {
+          if (f.uploaderId === previousId) {
+            await ctx.db.patch(f._id, { uploaderId: user.subject });
+          }
+        }
+        const grants = await ctx.db
+          .query("fileEditAccess")
+          .withIndex("by_meeting_id", (q) => q.eq("meetingId", meeting!._id))
+          .collect();
+        for (const g of grants) {
+          if (g.oderId === previousId) {
+            await ctx.db.patch(g._id, { oderId: user.subject });
+          }
+        }
+        participant = { ...placeholder, oderId: user.subject };
+      }
+    }
+
+    if (args.isHost !== (meeting.hostId === user.subject))
+      throw new ConvexError("Room identity mismatch");
     if (participant?.bridgeMemberId && participant.bridgeMemberId !== args.memberId)
       throw new ConvexError("Participant identity mismatch");
     const wasRevoked = Boolean(participant?.collaborationRevoked);

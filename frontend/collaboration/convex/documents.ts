@@ -2,12 +2,14 @@ import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 
 import { mutation, query } from "./_generated/server";
+import { isBridgeIdentity } from "./roomAccess";
 
 export const getByIds = query({
   args: { ids: v.array(v.id("documents")) },
   handler: async (ctx, { ids }) => {
     const user = await ctx.auth.getUserIdentity();
     if (!user) throw new ConvexError("Unauthorized");
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
     const documents = [];
 
     for (const id of ids) {
@@ -36,6 +38,7 @@ export const create = mutation({
     if (!user) {
       throw new ConvexError("Unathorized");
     }
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
 
     const organizationId = (user.organization_id ?? undefined) as
       | string
@@ -61,6 +64,7 @@ export const get = query({
     if (!user) {
       throw new ConvexError("Unauthorized");
     }
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
 
     const organizationId = (user.organization_id ?? undefined) as
       | string
@@ -112,6 +116,7 @@ export const removeById = mutation({
     if (!user) {
       throw new ConvexError("Unauthorized");
     }
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
 
     const organizationId = (user.organization_id ?? undefined) as
       | string
@@ -143,6 +148,7 @@ export const updateById = mutation({
     if (!user) {
       throw new ConvexError("Unauthorized");
     }
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
 
     const organizationId = (user.organization_id ?? undefined) as
       | string
@@ -177,7 +183,7 @@ export const getById = query({
     }
 
     const user = await ctx.auth.getUserIdentity();
-    if (!user || (document.ownerId !== user.subject &&
+    if (!user || isBridgeIdentity(user) || (document.ownerId !== user.subject &&
         (!document.organizationId || document.organizationId !== user.organization_id))) {
       throw new ConvexError("Document access denied");
     }
@@ -188,7 +194,9 @@ export const getById = query({
 export const generateUploadUrl = mutation({
   args: {},
   handler: async (ctx) => {
-    if (!await ctx.auth.getUserIdentity()) throw new ConvexError("Unauthorized");
+    const user = await ctx.auth.getUserIdentity();
+    if (!user) throw new ConvexError("Unauthorized");
+    if (isBridgeIdentity(user)) throw new ConvexError("Clerk authentication required");
     return await ctx.storage.generateUploadUrl();
   },
 });

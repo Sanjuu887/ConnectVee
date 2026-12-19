@@ -2,9 +2,21 @@ import { ConvexError } from "convex/values";
 import type { Id, Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 
+export function isBridgeIdentity(user: any): boolean {
+  return Boolean(user && (user.scope === "collab_room" || typeof user.collab_room === "string"));
+}
+
 export async function requireIdentity(ctx: Pick<QueryCtx, "auth">) {
   const user = await ctx.auth.getUserIdentity();
   if (!user) throw new ConvexError("Authentication required");
+  return user;
+}
+
+export async function requireClerkIdentity(ctx: Pick<QueryCtx, "auth">) {
+  const user = await requireIdentity(ctx);
+  if (isBridgeIdentity(user)) {
+    throw new ConvexError("Clerk authentication required");
+  }
   return user;
 }
 
@@ -21,6 +33,12 @@ export function isCurrentParticipant(
 export async function requireRoom(ctx: QueryCtx, meetingId: Id<"meetings">, edit = false) {
   const user = await requireIdentity(ctx);
   const meeting = await ctx.db.get(meetingId);
+  if (isBridgeIdentity(user)) {
+    const bridgeRoom = typeof (user as any).collab_room === "string" ? (user as any).collab_room : "";
+    if (!meeting?.integratedRoom || !bridgeRoom || meeting.meetingCode !== "integrated:" + bridgeRoom) {
+      throw new ConvexError("Room access denied");
+    }
+  }
   const participant = await ctx.db.query("meetingParticipants").withIndex("by_meeting_and_user",
     (q) => q.eq("meetingId", meetingId).eq("oderId", user.subject)).first();
   const host = meeting?.hostId === user.subject;
