@@ -17,9 +17,33 @@ export function isNetworkOrSocketEmailError(err) {
   );
 }
 
+function cleanEnv(value) {
+  return String(value || "").trim().replace(/^["']|["']$/g, "").trim();
+}
+
+function scrubSecrets(text) {
+  return String(text || "").replace(/\bx(?:keysib|smtpsib)-[A-Za-z0-9_-]+/gi, "[redacted]");
+}
+
 export function formatEmailFailure(err) {
-  const raw = String(err?.message || "Email delivery failed");
+  const raw = scrubSecrets(err?.message || "Email delivery failed");
   const code = String(err?.code || "").toUpperCase();
+  const provider = String(err?.provider || "").toLowerCase();
+  const status = err?.status;
+
+  if (provider === "brevo-api") {
+    if (/unauthorized ip|unrecogni[sz]ed ip/i.test(raw)) {
+      return `Brevo HTTPS API rejected this server's IP address${status ? ` (HTTP ${status})` : ""}. Authorize this IP or disable Authorized IPs in Brevo Security settings, then retry.`;
+    }
+    if (code === "EAUTH" || status === 401 || status === 403) {
+      return `Brevo HTTPS API authentication failed${status ? ` (HTTP ${status})` : ""}: ${raw}. Verify BREVO_API_KEY (must be a Brevo v3 API key, not an SMTP key), verified BREVO_FROM_EMAIL, and Brevo Authorized IPs.`;
+    }
+    if (isNetworkOrSocketEmailError(err)) {
+      return `Brevo HTTPS API connection failed (${raw}).`;
+    }
+    return `Brevo HTTPS API error${status ? ` (HTTP ${status})` : ""}: ${raw}`;
+  }
+
   if (raw.includes("525") || /unauthorized ip/i.test(raw)) {
     return "Brevo rejected this machine's IP address (525 Unauthorized IP). Authorize this IP or disable Authorized IPs in Brevo Security settings, then retry.";
   }
@@ -34,19 +58,19 @@ export function formatEmailFailure(err) {
 
 export function hasConfiguredRealEmail(env = process.env) {
   const hasBrevoApi = Boolean(
-    env.BREVO_API_KEY?.trim() &&
-      (env.BREVO_FROM_EMAIL || env.SMTP_FROM_EMAIL || "").trim(),
+    cleanEnv(env.BREVO_API_KEY) &&
+      (cleanEnv(env.BREVO_FROM_EMAIL) || cleanEnv(env.SMTP_FROM_EMAIL)),
   );
   const hasSmtp = Boolean(
-    env.SMTP_HOST?.trim() &&
-      env.SMTP_USER?.trim() &&
-      env.SMTP_PASS?.trim() &&
-      (env.SMTP_FROM_EMAIL || env.SMTP_USER || "").trim(),
+    cleanEnv(env.SMTP_HOST) &&
+      cleanEnv(env.SMTP_USER) &&
+      cleanEnv(env.SMTP_PASS) &&
+      (cleanEnv(env.SMTP_FROM_EMAIL) || cleanEnv(env.SMTP_USER)),
   );
   const hasBrevoSmtp = Boolean(
-    env.BREVO_SMTP_KEY?.trim() &&
-      env.BREVO_LOGIN?.trim() &&
-      env.BREVO_FROM_EMAIL?.trim(),
+    cleanEnv(env.BREVO_SMTP_KEY) &&
+      cleanEnv(env.BREVO_LOGIN) &&
+      cleanEnv(env.BREVO_FROM_EMAIL),
   );
   return hasBrevoApi || hasSmtp || hasBrevoSmtp;
 }
@@ -76,9 +100,14 @@ export function createEmailService({
       lastEmailError = "";
 
       // 1. Brevo HTTPS Transactional API (port 443 — unaffected by ISP SMTP port blocks)
-      const brevoApiKey = env.BREVO_API_KEY?.trim();
-      const brevoApiFrom = (env.BREVO_FROM_EMAIL || env.SMTP_FROM_EMAIL || "").trim();
-      if (brevoApiKey && brevoApiFrom) {
+      const brevoApiKey = cleanEnv(env.BREVO_API_KEY);
+      const brevoApiFrom = cleanEnv(env.BREVO_FROM_EMAIL) || cleanEnv(env.SMTP_FROM_EMAIL);
+      if (brevoApiKey) {
+        if (!brevoApiFrom) {
+          lastEmailError = "BREVO_API_KEY is configured, but BREVO_FROM_EMAIL is missing.";
+          logger.error?.("   ⚠️  BREVO_API_KEY is set without BREVO_FROM_EMAIL; skipping SMTP fallback.");
+          return;
+        }
         emailTransporter = {
           async sendMail(mailOptions) {
             const toList = Array.isArray(mailOptions.to)
@@ -87,23 +116,34 @@ export function createEmailService({
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean);
-            const resp = await fetchImpl("https://api.brevo.com/v3/smtp/email", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "api-key": brevoApiKey,
-              },
-              body: JSON.stringify({
-                sender: { name: "ConnectVee", email: brevoApiFrom },
-                to: toList.map((email) => ({ email })),
-                subject: mailOptions.subject,
-                htmlContent: mailOptions.html,
-              }),
-              signal: AbortSignal.timeout(10000),
-            });
+            let resp;
+            try {
+              resp = await fetchImpl("https://api.brevo.com/v3/smtp/email", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "api-key": brevoApiKey,
+                },
+                body: JSON.stringify({
+                  sender: { name: "ConnectVee", email: brevoApiFrom },
+                  to: toList.map((email) => ({ email })),
+                  subject: mailOptions.subject,
+                  htmlContent: mailOptions.html,
+                }),
+                signal: AbortSignal.timeout(10000),
+              });
+            } catch (networkErr) {
+              if (networkErr && typeof networkErr === "object") {
+                networkErr.provider = "brevo-api";
+              }
+              throw networkErr;
+            }
             if (!resp.ok) {
               const body = await resp.json().catch(() => ({}));
-              const err = new Error(body.message || `Brevo API error (${resp.status})`);
+              const err = new Error(
+                scrubSecrets(body.message || `Brevo API error (${resp.status})`),
+              );
+              err.provider = "brevo-api";
               err.status = resp.status;
               if (resp.status === 401 || resp.status === 403) err.code = "EAUTH";
               throw err;
@@ -117,11 +157,11 @@ export function createEmailService({
         return;
       }
 
-      // 2. Custom SMTP via environment variables
-      const smtpHost = env.SMTP_HOST?.trim();
-      const smtpUser = env.SMTP_USER?.trim();
-      const smtpPass = env.SMTP_PASS?.trim();
-      const smtpFrom = (env.SMTP_FROM_EMAIL || smtpUser || "").trim();
+      // 2. Custom SMTP via environment variables (used only when BREVO_API_KEY is absent)
+      const smtpHost = cleanEnv(env.SMTP_HOST);
+      const smtpUser = cleanEnv(env.SMTP_USER);
+      const smtpPass = cleanEnv(env.SMTP_PASS);
+      const smtpFrom = cleanEnv(env.SMTP_FROM_EMAIL) || smtpUser;
       if (smtpHost && smtpUser && smtpPass && smtpFrom) {
         const port = Number(env.SMTP_PORT || 587);
         const candidate = mailer.createTransport({
@@ -148,11 +188,11 @@ export function createEmailService({
       }
 
       // 3. Brevo SMTP — free 300/day, prefers reachable port 2525 when 587 is blocked
-      const brevoKey = env.BREVO_SMTP_KEY?.trim();
-      const brevoLogin = env.BREVO_LOGIN?.trim();
-      const brevoFrom = env.BREVO_FROM_EMAIL?.trim();
+      const brevoKey = cleanEnv(env.BREVO_SMTP_KEY);
+      const brevoLogin = cleanEnv(env.BREVO_LOGIN);
+      const brevoFrom = cleanEnv(env.BREVO_FROM_EMAIL);
       if (brevoKey && brevoLogin && brevoFrom) {
-        const configuredPort = env.BREVO_SMTP_PORT?.trim();
+        const configuredPort = cleanEnv(env.BREVO_SMTP_PORT);
         const portsToTry = configuredPort
           ? Array.from(new Set([Number(configuredPort), 2525, 587].filter(Boolean)))
           : [2525, 587];
@@ -224,7 +264,7 @@ export function createEmailService({
     }
     if (!emailTransporter) {
       throw new Error(
-        lastEmailError || "Email SMTP provider is not configured (set BREVO_* or SMTP_* in server .env).",
+        lastEmailError || "Email provider is not configured (set BREVO_API_KEY + BREVO_FROM_EMAIL or SMTP_* in server .env).",
       );
     }
 
