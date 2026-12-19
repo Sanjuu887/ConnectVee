@@ -11,10 +11,10 @@ const CAPABILITIES = [
   {
     num: "01",
     name: "Inclusive Communication",
-    headline: "Two-way speech-to-sign and sign-to-speech in real time.",
+    headline: "Real-time Speech-to-Sign, Sign-to-Speech and Live Captions.",
     summary:
-      "Speak naturally while ConnectVee sequences synchronized 3D avatar sign clips and live captions—or use camera sign recognition to generate clear speech and attributed captions for everyone in the room.",
-    tags: ["Live captions", "3D sign-language avatar", "Sign recognition", "Generated speech"],
+      "ConnectVee translates spoken dialogue into sequenced sign-language avatar clips, recognizes camera gestures for Sign-to-Speech playback, and streams attributed Live Captions across participants in the meeting.",
+    tags: ["Speech-to-Sign", "Sign-to-Speech", "Live Captions", "Sign Vocabulary"],
     renderVisual: () => <InclusiveVisual variant="studio" />,
   },
   {

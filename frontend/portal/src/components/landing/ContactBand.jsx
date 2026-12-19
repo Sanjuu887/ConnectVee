@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { LuX } from "react-icons/lu";
 
-const AI_BACKEND_URL =
-  import.meta.env.VITE_AI_BACKEND_URL ||
-  `${window.location.protocol}//${window.location.hostname}:3001`;
+import { AI_BACKEND_URL } from "../../config/networkConfig";
 
 export default function ContactBand({ open, onClose }) {
   const [formData, setFormData] = useState({ name: "", email: "", message: "" });

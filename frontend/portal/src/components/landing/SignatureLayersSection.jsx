@@ -11,7 +11,7 @@ const LAYERS = [
     navLabel: "INCLUSIVE COMMUNICATION",
     title: "INCLUSIVE COMMUNICATION",
     description:
-      "Breaking communication barriers through real-time speech, sign interaction and intelligent accessibility.",
+      "Real-time Speech-to-Sign avatar clips, camera-based Sign-to-Speech, and attributed Live Captions so every participant can follow and contribute naturally.",
     tags: ["SPEECH TO SIGN", "SIGN TO SPEECH", "LIVE CAPTIONS"],
   },
   {

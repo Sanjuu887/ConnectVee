@@ -15,9 +15,9 @@ const SHOWCASE_CARDS = [
   {
     num: "01",
     title: "INCLUSIVE COMMUNICATION",
-    subtitle: "Speech-to-Sign · 3D Avatar · Captions",
+    subtitle: "Speech-to-Sign · Sign-to-Speech · Live Captions",
     description:
-      "Real-time live captions, synchronized 3D sign-language avatar sequences, and sign-to-speech recognition inside the meeting view.",
+      "Real-time Speech-to-Sign avatar clips, camera-based Sign-to-Speech playback, and attributed Live Captions built into the meeting view.",
     renderVisual: () => <InclusiveVisual variant="showcase" />,
   },
   {

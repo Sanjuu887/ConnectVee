@@ -8,9 +8,7 @@ import {
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import ConnectVeeLoader from "./components/common/ConnectVeeLoader";
-import { buildMeetingLobbyRedirectUrl } from "./utils/meetingRedirect";
-import { getValidIdToken } from "./services/authService";
-import { getSavedTheme } from "./context/ThemeContext";
+import { buildLockerRedirectUrl, buildMeetingLobbyRedirectUrl } from "./utils/meetingRedirect";
 
 // Landing page
 import LandingPage from "./components/landing/LandingPage";
@@ -75,31 +73,14 @@ const PublicRoute = ({ children }) => {
           if (active) setRedirectError("Could not authorize your meeting redirect. Please try again.");
         });
     } else if (isLockerRedirect) {
-      const base =
-        import.meta.env.VITE_MEETING_APP_URL ||
-        `${window.location.protocol}//${window.location.hostname}:5174`;
-      const meetingDetailId = searchParams.get("meetingId");
-      const targetPath =
-        meetingDetailId && /^\d+$/.test(meetingDetailId)
-          ? `/meeting/${encodeURIComponent(meetingDetailId)}`
-          : "/locker";
-      const displayName =
-        userProfile
-          ? `${userProfile.firstName || ""} ${userProfile.lastName || ""}`.trim()
-          : currentUser?.displayName || "";
-      const initials =
-        userProfile?.initials ||
-        (displayName ? displayName.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() : "U");
-      getValidIdToken(currentUser, true)
-        .then((token) => {
+      buildLockerRedirectUrl(new URLSearchParams(location.search), currentUser, userProfile)
+        .then((url) => {
           if (!active) return;
-          const url = new URL(targetPath, base);
-          url.searchParams.set("theme", searchParams.get("theme") || getSavedTheme());
-          if (displayName) url.searchParams.set("uname", displayName);
-          if (currentUser?.email) url.searchParams.set("uemail", currentUser.email);
-          if (initials) url.searchParams.set("uinitials", initials);
-          if (token) url.hash = new URLSearchParams({ locker_token: token }).toString();
-          window.location.assign(url.href);
+          if (!url) {
+            setRedirectError("Meeting app URL is not configured.");
+            return;
+          }
+          window.location.assign(url);
         })
         .catch(() => {
           if (active) setRedirectError("Could not authorize your Smart Locker session. Please sign in again.");

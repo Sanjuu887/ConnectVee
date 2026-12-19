@@ -1,5 +1,8 @@
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -485,6 +488,55 @@ export const resetPasswordWithCode = async (newPassword) => {
   } catch (error) {
     console.error("Password update error:", error);
     return { success: false, message: error.message };
+  }
+};
+
+// Re-authenticate the signed-in user with their main ConnectVee password (never sent to our backend)
+export const reauthenticateWithAccountPassword = async (password) => {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    return { success: false, message: "No signed-in email account found. Please sign in again." };
+  }
+  if (!password) {
+    return { success: false, message: "Enter your ConnectVee account password." };
+  }
+  try {
+    const credential = EmailAuthProvider.credential(user.email, password);
+    await reauthenticateWithCredential(user, credential);
+    const token = await user.getIdToken(true);
+    return { success: true, token };
+  } catch (error) {
+    logFirebaseAuthError("reauthenticateWithAccountPassword", error);
+    const code = error?.code || "";
+    if (code === "auth/invalid-credential" || code === "auth/wrong-password") {
+      return { success: false, code, message: "Incorrect ConnectVee account password. Please try again." };
+    }
+    return {
+      success: false,
+      code,
+      message: getFirebaseAuthErrorMessage(error, "Could not verify your ConnectVee account password."),
+    };
+  }
+};
+
+// Re-authenticate OAuth-only users (Google / Microsoft) to obtain a fresh auth_time token
+export const reauthenticateWithOAuth = async (providerId = "google.com") => {
+  const user = auth.currentUser;
+  if (!user) {
+    return { success: false, message: "Session expired. Please sign in again." };
+  }
+  try {
+    const provider = providerId === "microsoft.com" ? microsoftProvider : googleProvider;
+    await reauthenticateWithPopup(user, provider);
+    const token = await user.getIdToken(true);
+    return { success: true, token };
+  } catch (error) {
+    logFirebaseAuthError("reauthenticateWithOAuth", error, { providerId });
+    return {
+      success: false,
+      code: error?.code || "",
+      message: getFirebaseAuthErrorMessage(error, "Could not verify your account identity."),
+    };
   }
 };
 

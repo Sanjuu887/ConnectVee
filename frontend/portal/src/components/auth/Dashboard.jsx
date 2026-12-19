@@ -39,20 +39,23 @@ import {
 } from "react-icons/lu";
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
-import { logout, getValidIdToken, resendVerificationEmail } from "../../services/authService";
+import {
+  logout,
+  getValidIdToken,
+  resendVerificationEmail,
+  reauthenticateWithAccountPassword,
+  reauthenticateWithOAuth,
+} from "../../services/authService";
 import { ConnectVeeEmblem } from "../landing/CinematicNavbar";
 import DashboardInfinityBadge from "./DashboardInfinityBadge";
 import ConnectVeeLoader from "../common/ConnectVeeLoader";
+import {
+  AI_BACKEND_URL,
+  BACKEND_URL,
+  MEETING_APP_URL,
+  isSecureTokenTarget,
+} from "../../config/networkConfig";
 import "../../styles/dashboard.css";
-
-const MEETING_APP_URL =
-  import.meta.env.VITE_MEETING_APP_URL ||
-  `${window.location.protocol}//${window.location.hostname}:5174`;
-const BACKEND_URL =
-  import.meta.env.VITE_BACKEND_URL || `http://${window.location.hostname}:8000`;
-const AI_BACKEND_URL =
-  import.meta.env.VITE_AI_BACKEND_URL ||
-  `http://${window.location.hostname}:3001`;
 
 function formatServiceError(err, fallback, unreachableMessage) {
   const msg = err?.message || "";
@@ -206,6 +209,15 @@ const Dashboard = () => {
   const [secPwError, setSecPwError] = useState("");
   const [secPwSuccess, setSecPwSuccess] = useState("");
   const [savingSecPw, setSavingSecPw] = useState(false);
+  const [showResetLockerModal, setShowResetLockerModal] = useState(false);
+  const [resetAccountPw, setResetAccountPw] = useState("");
+  const [resetNewLockerPw, setResetNewLockerPw] = useState("");
+  const [resetConfirmLockerPw, setResetConfirmLockerPw] = useState("");
+  const [showResetAccountPw, setShowResetAccountPw] = useState(false);
+  const [showResetNewLockerPw, setShowResetNewLockerPw] = useState(false);
+  const [resetLockerError, setResetLockerError] = useState("");
+  const [resetLockerSuccess, setResetLockerSuccess] = useState("");
+  const [resettingLockerPw, setResettingLockerPw] = useState(false);
   const [loadingRecent, setLoadingRecent] = useState(false);
   const [recentError, setRecentError] = useState("");
   const [showDeviceModal, setShowDeviceModal] = useState(false);
@@ -357,7 +369,7 @@ const Dashboard = () => {
         formatServiceError(
           err,
           "Schedule service unavailable.",
-          "Could not reach the scheduling service (port 3001). Verify services are running and retry.",
+          "Could not reach the scheduling service. Verify it is running and try again.",
         ),
       );
     } finally {
@@ -409,7 +421,7 @@ const Dashboard = () => {
         formatServiceError(
           err,
           "Recent activity unavailable.",
-          "Could not reach the meeting backend (port 8000). Verify the backend server is running and retry.",
+          "Could not reach the meeting backend. Verify the backend server is running and retry.",
         ),
       );
     } finally {
@@ -575,6 +587,102 @@ const Dashboard = () => {
     }
   };
 
+  const hasPasswordProvider = Boolean(
+    currentUser?.providerData?.some((p) => p?.providerId === "password"),
+  );
+  const oauthProviderId =
+    currentUser?.providerData?.find(
+      (p) => p?.providerId === "google.com" || p?.providerId === "microsoft.com",
+    )?.providerId || "google.com";
+
+  const openResetLockerModal = () => {
+    setResetAccountPw("");
+    setResetNewLockerPw("");
+    setResetConfirmLockerPw("");
+    setShowResetAccountPw(false);
+    setShowResetNewLockerPw(false);
+    setResetLockerError("");
+    setResetLockerSuccess("");
+    setShowResetLockerModal(true);
+  };
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("lockerAction") === "reset-password") {
+      params.delete("lockerAction");
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + (nextSearch ? `?${nextSearch}` : "") + window.location.hash,
+      );
+      openResetLockerModal();
+    }
+  }, [currentUser]);
+
+  const handleResetLockerPassword = async (e) => {
+    e.preventDefault();
+    setResetLockerError("");
+    setResetLockerSuccess("");
+    if (hasPasswordProvider && !resetAccountPw) {
+      setResetLockerError("Enter your main ConnectVee account password to verify your identity.");
+      return;
+    }
+    if (!resetNewLockerPw || !resetNewLockerPw.trim()) {
+      setResetLockerError("New Locker password cannot be empty.");
+      return;
+    }
+    if (resetNewLockerPw.length < 6) {
+      setResetLockerError("New Locker password must be at least 6 characters.");
+      return;
+    }
+    if (resetNewLockerPw.length > 128) {
+      setResetLockerError("New Locker password must be 128 characters or fewer.");
+      return;
+    }
+    if (resetNewLockerPw !== resetConfirmLockerPw) {
+      setResetLockerError("New Locker passwords do not match.");
+      return;
+    }
+    setResettingLockerPw(true);
+    try {
+      const reauth = hasPasswordProvider
+        ? await reauthenticateWithAccountPassword(resetAccountPw)
+        : await reauthenticateWithOAuth(oauthProviderId);
+      if (!reauth.success || !reauth.token) {
+        setResetLockerError(reauth.message || "Could not verify your ConnectVee account.");
+        return;
+      }
+      const res = await fetch(`${BACKEND_URL}/locker/password/reset`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${reauth.token}`,
+        },
+        body: JSON.stringify({ new_password: resetNewLockerPw }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Could not reset Smart Locker password.");
+      }
+      setLockerHasPassword(true);
+      setResetAccountPw("");
+      setResetNewLockerPw("");
+      setResetConfirmLockerPw("");
+      setLockerUnlockPassword("");
+      setLockerUnlockError("");
+      setResetLockerSuccess(
+        data.message ||
+          "Smart Locker password reset. Your existing recordings and transcripts are preserved.",
+      );
+    } catch (err) {
+      setResetLockerError(err?.message || "Could not reset Smart Locker password.");
+    } finally {
+      setResettingLockerPw(false);
+    }
+  };
+
   useEffect(() => {
     if (!currentUser?.uid) return;
     const raf = requestAnimationFrame(() => {
@@ -684,7 +792,7 @@ const Dashboard = () => {
   const openMeetingApp = async (destination) => {
     const url = new URL(withUserParams(destination), window.location.href);
     const meetingOrigin = new URL(MEETING_APP_URL, window.location.href).origin;
-    if (url.origin === meetingOrigin) {
+    if (url.origin === meetingOrigin && isSecureTokenTarget(url)) {
       try {
         const token = await getValidIdToken(currentUser, true);
         if (token) {
@@ -735,7 +843,7 @@ const Dashboard = () => {
         formatServiceError(
           err,
           "Could not create an authenticated meeting. Please sign in again or check the server.",
-          "Could not reach the meeting backend (port 8000). Verify the backend server is running and try again.",
+          "Could not reach the meeting backend. Verify the backend server is running and try again.",
         ),
       );
     } finally {
@@ -876,7 +984,7 @@ const Dashboard = () => {
       });
       const contentType = res.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) {
-        throw new Error("Scheduler service unavailable on port 3001.");
+        throw new Error("Scheduler service is currently unavailable.");
       }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to schedule meeting.");
@@ -1924,6 +2032,15 @@ const Dashboard = () => {
                           <LuLockOpen className="w-3.5 h-3.5" />
                           {unlockingLocker ? "Verifying..." : "Unlock Locker"}
                         </button>
+                        <div className="text-center pt-0.5">
+                          <button
+                            type="button"
+                            onClick={openResetLockerModal}
+                            className="text-[11px] font-medium text-[var(--dash-accent)] hover:underline cursor-pointer"
+                          >
+                            Forgot Locker password?
+                          </button>
+                        </div>
                       </form>
                     ) : (
                       <button
@@ -2725,6 +2842,15 @@ const Dashboard = () => {
                         {showSecCurrentPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
                       </button>
                     </div>
+                    <div className="mt-1 text-right">
+                      <button
+                        type="button"
+                        onClick={openResetLockerModal}
+                        className="text-[11px] font-medium text-[var(--dash-accent)] hover:underline cursor-pointer"
+                      >
+                        Forgot Locker password?
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -2990,6 +3116,146 @@ const Dashboard = () => {
               >
                 {savingFirstLock ? "Locking..." : "Set Password & Lock"}
               </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Forgot / Reset Smart Locker Password Modal */}
+      {showResetLockerModal && (
+        <Modal
+          onClose={() => {
+            if (!resettingLockerPw) setShowResetLockerModal(false);
+          }}
+          maxWidth="max-w-md"
+        >
+          <form onSubmit={handleResetLockerPassword} className="space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-[var(--dash-accent-soft)] text-[var(--dash-accent)] flex items-center justify-center shrink-0">
+                <LuKeyRound className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="cv-dash-display text-lg font-medium">Reset Smart Locker Password</h2>
+                <p className="text-xs text-[var(--dash-muted)] mt-1 leading-relaxed">
+                  {hasPasswordProvider
+                    ? "Verify your main ConnectVee account password to set a new Smart Locker password."
+                    : `Verify your identity with ${oauthProviderId === "microsoft.com" ? "Microsoft" : "Google"} to set a new Smart Locker password.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] px-3.5 py-2.5 text-[11px] text-[var(--dash-muted)] flex items-start gap-2">
+              <LuShieldCheck className="w-4 h-4 text-[var(--dash-success)] shrink-0 mt-0.5" />
+              <span>
+                Your existing recordings, transcripts, and AI summaries are preserved and will remain accessible after resetting your Locker password.
+              </span>
+            </div>
+
+            {hasPasswordProvider && (
+              <div>
+                <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                  ConnectVee Account Password
+                </label>
+                <div className="relative">
+                  <input
+                    type={showResetAccountPw ? "text" : "password"}
+                    value={resetAccountPw}
+                    onChange={(e) => {
+                      setResetAccountPw(e.target.value);
+                      if (resetLockerError) setResetLockerError("");
+                    }}
+                    placeholder="Enter your main account password"
+                    autoFocus
+                    className="cv-dash-input pl-3 pr-9 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetAccountPw((prev) => !prev)}
+                    aria-label={showResetAccountPw ? "Hide account password" : "Show account password"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer"
+                  >
+                    {showResetAccountPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                New Smart Locker Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showResetNewLockerPw ? "text" : "password"}
+                  value={resetNewLockerPw}
+                  onChange={(e) => {
+                    setResetNewLockerPw(e.target.value);
+                    if (resetLockerError) setResetLockerError("");
+                  }}
+                  placeholder="At least 6 characters"
+                  className="cv-dash-input pl-3 pr-9 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowResetNewLockerPw((prev) => !prev)}
+                  aria-label={showResetNewLockerPw ? "Hide new Locker password" : "Show new Locker password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer"
+                >
+                  {showResetNewLockerPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                Confirm New Smart Locker Password
+              </label>
+              <input
+                type={showResetNewLockerPw ? "text" : "password"}
+                value={resetConfirmLockerPw}
+                onChange={(e) => {
+                  setResetConfirmLockerPw(e.target.value);
+                  if (resetLockerError) setResetLockerError("");
+                }}
+                placeholder="Re-enter new Locker password"
+                className="cv-dash-input px-3 py-2 text-xs"
+              />
+            </div>
+
+            {resetLockerError && (
+              <p role="alert" className="text-[11px] font-medium text-[var(--dash-danger)]">
+                {resetLockerError}
+              </p>
+            )}
+
+            {resetLockerSuccess && (
+              <p role="status" className="text-[11px] font-medium text-[var(--dash-success)]">
+                {resetLockerSuccess}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={resettingLockerPw}
+                onClick={() => setShowResetLockerModal(false)}
+                className="px-4 py-2 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors"
+              >
+                {resetLockerSuccess ? "Done" : "Cancel"}
+              </button>
+              {!resetLockerSuccess && (
+                <button
+                  type="submit"
+                  disabled={resettingLockerPw}
+                  className="cv-dash-primary-btn px-4 py-2 text-xs inline-flex items-center gap-1.5"
+                >
+                  {resettingLockerPw
+                    ? "Verifying..."
+                    : hasPasswordProvider
+                      ? "Verify & Reset Password"
+                      : `Verify with ${oauthProviderId === "microsoft.com" ? "Microsoft" : "Google"} & Reset`}
+                </button>
+              )}
             </div>
           </form>
         </Modal>

@@ -3,7 +3,7 @@ import { useNavigate, Link, useLocation, useSearchParams } from "react-router-do
 import { FcGoogle } from "react-icons/fc";
 import { LuArrowUpRight, LuEye, LuEyeOff, LuCheck } from "react-icons/lu";
 import AuthShell from "./AuthShell";
-import { buildMeetingLobbyRedirectUrl } from "../../utils/meetingRedirect";
+import { buildLockerRedirectUrl, buildMeetingLobbyRedirectUrl } from "../../utils/meetingRedirect";
 import {
   getValidIdToken,
   signUpWithEmail,
@@ -153,6 +153,13 @@ export const SignUpForm = () => {
         const meetingUrl = await buildMeetingLobbyRedirectUrl(searchParams, result.user);
         if (meetingUrl) {
           window.location.assign(meetingUrl);
+          return;
+        }
+      }
+      if (searchParams.get("redirect") === "locker" && result.user) {
+        const lockerUrl = await buildLockerRedirectUrl(searchParams, result.user);
+        if (lockerUrl) {
+          window.location.assign(lockerUrl);
           return;
         }
       }

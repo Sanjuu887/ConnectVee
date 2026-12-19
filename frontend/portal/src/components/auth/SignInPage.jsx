@@ -10,7 +10,7 @@ import {
   signInWithMicrosoft,
   validatePassword,
 } from "../../services/authService";
-import { buildMeetingLobbyRedirectUrl } from "../../utils/meetingRedirect";
+import { buildLockerRedirectUrl, buildMeetingLobbyRedirectUrl } from "../../utils/meetingRedirect";
 
 export const SignInForm = () => {
   const navigate = useNavigate();
@@ -53,24 +53,11 @@ export const SignInForm = () => {
       }
     }
     if (redirect === "locker" && activeUser) {
-      const base =
-        import.meta.env.VITE_MEETING_APP_URL ||
-        `${window.location.protocol}//${window.location.hostname}:5174`;
-      const meetingDetailId = searchParams.get("meetingId");
-      const targetPath =
-        meetingDetailId && /^\d+$/.test(meetingDetailId)
-          ? `/meeting/${encodeURIComponent(meetingDetailId)}`
-          : "/locker";
-      const freshToken = await getValidIdToken(activeUser, true).catch(() => null);
-      const url = new URL(targetPath, base);
-      const requestedTheme = searchParams.get("theme");
-      if (requestedTheme) url.searchParams.set("theme", requestedTheme);
-      if (activeUser.displayName) url.searchParams.set("uname", activeUser.displayName);
-      if (activeUser.email) url.searchParams.set("uemail", activeUser.email);
-      url.searchParams.set("uinitials", getInitials(activeUser.displayName || activeUser.email));
-      if (freshToken) url.hash = new URLSearchParams({ locker_token: freshToken }).toString();
-      window.location.assign(url.href);
-      return;
+      const lockerUrl = await buildLockerRedirectUrl(searchParams, activeUser);
+      if (lockerUrl) {
+        window.location.assign(lockerUrl);
+        return;
+      }
     }
     navigate("/dashboard", { replace: true });
   };

@@ -1,4 +1,5 @@
 import { auth } from "../config/firebase";
+import { MEETING_APP_URL, isSecureTokenTarget } from "../config/networkConfig";
 import { getSavedTheme } from "../context/ThemeContext";
 import { getValidIdToken } from "../services/authService";
 
@@ -14,9 +15,8 @@ export async function buildMeetingLobbyRedirectUrl(searchParams, user, userProfi
   const room = searchParams.get("room") || "";
   if (!room) return null;
 
-  const base =
-    import.meta.env.VITE_MEETING_APP_URL ||
-    `${window.location.protocol}//${window.location.hostname}:5174`;
+  const base = MEETING_APP_URL;
+  if (!base) return null;
 
   let stored = {};
   try {
@@ -60,10 +60,59 @@ export async function buildMeetingLobbyRedirectUrl(searchParams, user, userProfi
     base,
   );
 
-  if (
-    target.protocol === "https:" ||
-    ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname)
-  ) {
+  if (isSecureTokenTarget(target)) {
+    const activeUser = user || auth.currentUser;
+    const token = await getValidIdToken(activeUser, true).catch(() => null);
+    if (token) {
+      target.hash = new URLSearchParams({ locker_token: token }).toString();
+    }
+  }
+
+  return target.href;
+}
+
+export async function buildLockerRedirectUrl(searchParams, user, userProfile) {
+  const base = MEETING_APP_URL;
+  if (!base) return null;
+
+  const meetingDetailId = searchParams?.get("meetingId");
+  const targetPath =
+    meetingDetailId && /^\d+$/.test(meetingDetailId)
+      ? `/meeting/${encodeURIComponent(meetingDetailId)}`
+      : "/locker";
+
+  let stored = {};
+  try {
+    stored = JSON.parse(localStorage.getItem("connectvee_user") || "{}");
+  } catch {
+    stored = {};
+  }
+
+  const profileFromContext = userProfile
+    ? `${userProfile.firstName || ""} ${userProfile.lastName || ""}`.trim()
+    : "";
+  const displayName = (
+    user?.displayName ||
+    profileFromContext ||
+    stored.displayName ||
+    ""
+  ).trim();
+  const email = (user?.email || userProfile?.email || stored.email || "").trim();
+  const initials =
+    userProfile?.initials ||
+    computeInitials(displayName) ||
+    stored.initials ||
+    computeInitials(email.split("@")[0]) ||
+    "U";
+
+  const target = new URL(targetPath, base);
+  const requestedTheme = searchParams?.get("theme") || getSavedTheme();
+  if (requestedTheme) target.searchParams.set("theme", requestedTheme);
+  if (displayName) target.searchParams.set("uname", displayName);
+  if (email) target.searchParams.set("uemail", email);
+  if (initials) target.searchParams.set("uinitials", initials);
+
+  if (isSecureTokenTarget(target)) {
     const activeUser = user || auth.currentUser;
     const token = await getValidIdToken(activeUser, true).catch(() => null);
     if (token) {

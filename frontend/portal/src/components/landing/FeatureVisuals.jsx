@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTheme } from "../../context/ThemeContext";
 import {
   LuCaptions,
@@ -29,6 +29,37 @@ export function InclusiveVisual({ variant = "studio" }) {
   const { isDark } = useTheme();
   const [showLiveClip, setShowLiveClip] = useState(false);
   const [clip, setClip] = useState(SIGN_CLIPS[0]);
+  const [stagePlaying, setStagePlaying] = useState(true);
+  const [videoError, setVideoError] = useState(false);
+  const stageVideoRef = useRef(null);
+  const vocabVideoRef = useRef(null);
+
+  useEffect(() => {
+    const video = showLiveClip ? vocabVideoRef.current : stageVideoRef.current;
+    if (!video || videoError) return;
+    if (showLiveClip || stagePlaying) {
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  }, [clip.src, showLiveClip, stagePlaying, videoError]);
+
+  const handleSelectClip = (nextClip) => {
+    setVideoError(false);
+    setClip(nextClip);
+    setStagePlaying(true);
+  };
+
+  const toggleStagePlayback = () => {
+    const video = stageVideoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().then(() => setStagePlaying(true)).catch(() => setStagePlaying(false));
+    } else {
+      video.pause();
+      setStagePlaying(false);
+    }
+  };
 
   return (
     <div
@@ -99,31 +130,51 @@ export function InclusiveVisual({ variant = "studio" }) {
 
       {!isCompact && showLiveClip ? (
         <div className="space-y-3">
-          <div className="rounded-2xl overflow-hidden border border-[#0a0f14]/10 bg-[#060b12]">
-            <video
-              key={clip.src}
-              src={clip.src}
-              controls
-              muted
-              loop
-              playsInline
-              className="w-full aspect-[16/10] object-contain bg-[#060b12]"
-            />
+          <div className="relative rounded-2xl overflow-hidden border border-[#0a0f14]/10 bg-[#060b12]">
+            {videoError ? (
+              <img
+                src="/media/studio-avatar.jpg"
+                alt={`Sign preview for ${clip.label}`}
+                className="w-full aspect-[16/10] object-cover object-center"
+              />
+            ) : (
+              <video
+                ref={vocabVideoRef}
+                key={clip.src}
+                src={clip.src}
+                poster="/media/studio-avatar.jpg"
+                autoPlay
+                controls
+                muted
+                loop
+                playsInline
+                preload="auto"
+                onError={() => setVideoError(true)}
+                className="w-full aspect-[16/10] object-contain bg-[#060b12]"
+              />
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="cv-mono text-[10px] uppercase tracking-[0.08em] text-[#5a6572]">
-              Active Gloss: <strong className="text-[#0a0f14]">{clip.label}</strong>
+            <span
+              className={`cv-mono text-[10px] uppercase tracking-[0.08em] ${
+                isDark ? "text-[#94a3b8]" : "text-[#5a6572]"
+              }`}
+            >
+              Active Gloss:{" "}
+              <strong className={isDark ? "text-white" : "text-[#0a0f14]"}>{clip.label}</strong>
             </span>
             <div className="flex flex-wrap gap-1.5">
               {SIGN_CLIPS.map((c) => (
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setClip(c)}
+                  onClick={() => handleSelectClip(c)}
                   className={`px-2.5 py-1 rounded-full cv-mono text-[10px] uppercase cursor-pointer transition-colors ${
                     clip.id === c.id
                       ? "bg-[#6ce5ff] text-[#0a0f14] font-semibold"
-                      : "bg-[#e8edf2] text-[#5a6572] hover:text-[#0a0f14]"
+                      : isDark
+                        ? "bg-white/[0.08] text-[#cbd5e1] hover:text-white"
+                        : "bg-[#e8edf2] text-[#5a6572] hover:text-[#0a0f14]"
                   }`}
                 >
                   {c.label}
@@ -138,27 +189,57 @@ export function InclusiveVisual({ variant = "studio" }) {
             isCompact ? "h-full w-full" : "rounded-2xl border border-[#0a0f14]/12 aspect-[16/10]"
           }`}
         >
-          <img
-            src="/media/studio-avatar.jpg"
-            alt="3D sign-language avatar performing greeting gesture"
-            loading="lazy"
-            className="w-full h-full object-cover object-center"
-          />
+          {videoError ? (
+            <img
+              src="/media/studio-avatar.jpg"
+              alt={`3D sign-language avatar performing ${clip.label}`}
+              className="w-full h-full object-cover object-center"
+            />
+          ) : (
+            <video
+              ref={stageVideoRef}
+              key={clip.src}
+              src={clip.src}
+              poster="/media/studio-avatar.jpg"
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="auto"
+              onPlay={() => setStagePlaying(true)}
+              onPause={() => setStagePlaying(false)}
+              onError={() => setVideoError(true)}
+              aria-label={`Sign-language avatar animation for ${clip.label}`}
+              className="w-full h-full object-contain object-center bg-[#060b12]"
+            />
+          )}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#04070b] via-[#04070b]/15 to-transparent"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#04070b] via-[#04070b]/15 to-transparent"
           />
 
           {/* Top Bidirectional Pipeline Indicators */}
           <div className="absolute top-3 inset-x-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-[#7dd3fc]/30 cv-mono text-[9.5px] uppercase tracking-[0.08em] text-[#7dd3fc]">
               <span className="w-1.5 h-1.5 rounded-full bg-[#6ce5ff]" />
-              Speech → 3D Sign Avatar
+              Speech → Sign Avatar
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/15 cv-mono text-[9.5px] uppercase tracking-[0.08em] text-white/90">
-              <LuMic className="w-3 h-3 text-[#6ce5ff]" />
-              Sign → Speech
-            </span>
+            <div className="inline-flex items-center gap-1.5">
+              {!isCompact && !videoError && (
+                <button
+                  type="button"
+                  onClick={toggleStagePlayback}
+                  aria-label={stagePlaying ? "Pause sign animation" : "Play sign animation"}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/20 text-white hover:border-[#6ce5ff] hover:text-[#6ce5ff] cursor-pointer transition-colors"
+                >
+                  {stagePlaying ? <LuPause className="w-3 h-3" /> : <LuPlay className="w-3 h-3" />}
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/15 cv-mono text-[9.5px] uppercase tracking-[0.08em] text-white/90">
+                <LuMic className="w-3 h-3 text-[#6ce5ff]" />
+                Sign → Speech
+              </span>
+            </div>
           </div>
 
           {/* Bottom Live Captions & Sign Gloss Bar */}
@@ -169,7 +250,7 @@ export function InclusiveVisual({ variant = "studio" }) {
                 Live Captions
               </span>
               <span className="cv-mono text-[9px] uppercase tracking-[0.08em] text-white/60">
-                GLOSS: HELLO · WELCOME
+                GLOSS: {clip.label.toUpperCase()}
               </span>
             </div>
             <p className="text-[12px] leading-snug text-white/95">
