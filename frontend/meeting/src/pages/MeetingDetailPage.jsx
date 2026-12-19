@@ -18,7 +18,12 @@ import {
   KeyRound,
   X,
 } from "lucide-react";
-import { getStoredLockerToken, lockerFetch, receiveLockerToken } from "../features/locker/session";
+import {
+  getStoredLockerToken,
+  lockerFetch,
+  receiveLockerToken,
+  requestMediaTicket,
+} from "../features/locker/session";
 import ShareControls from "../features/locker/ShareControls";
 import { BACKEND_URL, LOGIN_APP_URL } from "../config/networkConfig";
 import { useTheme } from "../features/theme.jsx";
@@ -226,9 +231,56 @@ export default function MeetingDetailPage() {
   const [transcriptSearch, setTranscriptSearch] = useState("");
   const [currentVideoSeconds, setCurrentVideoSeconds] = useState(-1);
   const [pollCycles, setPollCycles] = useState(0);
+  const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaError, setMediaError] = useState("");
+  const mediaTicketRef = useRef({ meetingId: null, filename: "", expiresAt: 0, url: "" });
+  const mediaRetryCountRef = useRef(0);
+
+  const ensureMediaTicket = async (meetingData, { force = false } = {}) => {
+    const filename = meetingData?.video_url
+      ? meetingData.video_url.replace(/\\/g, "/").split("/").pop()
+      : "";
+    if (!filename || !meetingData?.meeting_id) {
+      mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+      setMediaUrl("");
+      return "";
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cached = mediaTicketRef.current;
+    if (
+      !force &&
+      cached.meetingId === meetingData.meeting_id &&
+      cached.filename === filename &&
+      cached.url &&
+      cached.expiresAt > nowSec + 60
+    ) {
+      return cached.url;
+    }
+    const ticketData = await requestMediaTicket(meetingData.meeting_id);
+    if (!ticketData?.ticket) {
+      throw new Error("Could not authorize recording playback.");
+    }
+    const resolvedFilename = ticketData.filename || filename;
+    const url = `${BACKEND_URL}/video/${encodeURIComponent(resolvedFilename)}?ticket=${encodeURIComponent(ticketData.ticket)}`;
+    const expiresAt =
+      typeof ticketData.expires_at === "number"
+        ? ticketData.expires_at
+        : nowSec + (Number(ticketData.expires_in) || 300);
+    mediaTicketRef.current = {
+      meetingId: meetingData.meeting_id,
+      filename: resolvedFilename,
+      expiresAt,
+      url,
+    };
+    setMediaError("");
+    setMediaUrl(url);
+    return url;
+  };
 
   useEffect(() => {
     receiveLockerToken();
+    mediaRetryCountRef.current = 0;
+    mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
     if (!getStoredLockerToken()) {
       window.location.replace(
         `${LOGIN_APP_URL}/signin?redirect=locker&meetingId=${encodeURIComponent(id || "")}&theme=${encodeURIComponent(theme)}`,
@@ -246,6 +298,8 @@ export default function MeetingDetailPage() {
           if (statusData.locked) {
             setLockerLocked(true);
             setMeeting(null);
+            mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+            setMediaUrl("");
             if (intervalId) {
               clearInterval(intervalId);
               intervalId = null;
@@ -257,6 +311,8 @@ export default function MeetingDetailPage() {
         if (response.status === 423) {
           setLockerLocked(true);
           setMeeting(null);
+          mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+          setMediaUrl("");
           if (intervalId) {
             clearInterval(intervalId);
             intervalId = null;
@@ -267,8 +323,10 @@ export default function MeetingDetailPage() {
         setLockerLocked(false);
         const data = await response.json();
         if (data.video_url) {
-          const media = await lockerFetch(`${BACKEND_URL}/locker/media-session`, { method: "POST" });
-          if (!media.ok) throw new Error("Could not authorize recording playback.");
+          await ensureMediaTicket(data);
+        } else {
+          mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+          setMediaUrl("");
         }
         setMeeting(data);
         setPollCycles((c) => c + 1);
@@ -443,6 +501,8 @@ export default function MeetingDetailPage() {
     setHasPassword(Boolean(data.has_password));
     setLockerLocked(true);
     setMeeting(null);
+    mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+    setMediaUrl("");
     setUnlockPassword("");
     setUnlockError("");
   };
@@ -513,7 +573,7 @@ export default function MeetingDetailPage() {
             : {}),
         });
         if (res.status === 401) {
-          window.location.href = `${import.meta.env.VITE_LOGIN_APP_URL || window.location.origin}/signin?redirect=locker`;
+          window.location.href = `${LOGIN_APP_URL}/signin?redirect=locker&meetingId=${encodeURIComponent(id || "")}&theme=${encodeURIComponent(theme)}`;
           return;
         }
         const data = await res.json().catch(() => ({}));
@@ -526,7 +586,10 @@ export default function MeetingDetailPage() {
         if (refresh.ok) {
           const refreshedData = await refresh.json();
           if (refreshedData.video_url) {
-            await lockerFetch(`${BACKEND_URL}/locker/media-session`, { method: "POST" });
+            await ensureMediaTicket(refreshedData, { force: true });
+          } else {
+            mediaTicketRef.current = { meetingId: null, filename: "", expiresAt: 0, url: "" };
+            setMediaUrl("");
           }
           setMeeting(refreshedData);
         }
@@ -584,6 +647,14 @@ export default function MeetingDetailPage() {
                 <Unlock size={14} />
                 {unlocking ? "Verifying password..." : "Unlock Recording"}
               </button>
+              <div className="text-center pt-0.5">
+                <a
+                  href={`${LOGIN_APP_URL}/dashboard?lockerAction=reset-password&theme=${encodeURIComponent(theme)}`}
+                  className="text-xs font-medium text-[var(--cv-accent)] hover:underline"
+                >
+                  Forgot Locker password?
+                </a>
+              </div>
               <button
                 type="button"
                 onClick={() => navigate("/locker")}
@@ -743,14 +814,51 @@ export default function MeetingDetailPage() {
                 RECORDING PLAYBACK
               </span>
             </div>
-            <video
-              ref={videoRef}
-              src={`${BACKEND_URL}/video/${meeting.video_url.replace(/\\/g, "/").split("/").pop()}`}
-              controls
-              playsInline
-              onTimeUpdate={(e) => setCurrentVideoSeconds(e.currentTarget.currentTime)}
-              className="w-full max-h-125 outline-none"
-            />
+            {mediaUrl ? (
+              <video
+                ref={videoRef}
+                src={mediaUrl}
+                controls
+                playsInline
+                onLoadedData={() => {
+                  mediaRetryCountRef.current = 0;
+                  setMediaError("");
+                }}
+                onTimeUpdate={(e) => setCurrentVideoSeconds(e.currentTarget.currentTime)}
+                onError={async () => {
+                  if (mediaRetryCountRef.current >= 1 || !meeting) {
+                    setMediaError("Could not load recording playback. Please refresh the page.");
+                    return;
+                  }
+                  mediaRetryCountRef.current += 1;
+                  const resumeAt = videoRef.current?.currentTime || 0;
+                  try {
+                    await ensureMediaTicket(meeting, { force: true });
+                    requestAnimationFrame(() => {
+                      if (videoRef.current && resumeAt > 0) {
+                        try {
+                          videoRef.current.currentTime = resumeAt;
+                        } catch {
+                          /* ignore */
+                        }
+                      }
+                    });
+                  } catch {
+                    setMediaError("Recording playback authorization expired. Reopen this meeting from your Locker.");
+                  }
+                }}
+                className="w-full max-h-125 outline-none"
+              />
+            ) : (
+              <div className="px-4 py-10 text-center text-xs text-[var(--cv-text-muted)]">
+                {mediaError || "Preparing secure recording playback..."}
+              </div>
+            )}
+            {mediaError && mediaUrl && (
+              <div className="px-4 py-2 text-xs text-red-400 bg-red-500/10 border-t border-red-500/20">
+                {mediaError}
+              </div>
+            )}
           </div>
         )}
 

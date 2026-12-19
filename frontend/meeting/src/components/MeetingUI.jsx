@@ -376,18 +376,6 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const collabIframeRef = useRef(null);
 
   useEffect(() => {
-    if (showCollaboration) {
-      document.title = "ConnectVee · Collaboration";
-    } else if (!permissionsGranted) {
-      document.title = "ConnectVee · Join Meeting";
-    } else if (meetingEnded) {
-      document.title = "ConnectVee · Meeting Ended";
-    } else {
-      document.title = "ConnectVee · Meeting";
-    }
-  }, [showCollaboration, permissionsGranted, meetingEnded]);
-
-  useEffect(() => {
     collabInviteRef.current = collabInvite;
     const win = collabIframeRef.current?.contentWindow;
     if (win && collabInvite) {
@@ -542,6 +530,10 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const [recordingTime, setRecordingTime] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saveLockerLocked, setSaveLockerLocked] = useState(false);
+  const [saveLockerHasPassword, setSaveLockerHasPassword] = useState(false);
+  const [saveUnlockPassword, setSaveUnlockPassword] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showLockerChoiceModal, setShowLockerChoiceModal] = useState(false);
@@ -558,6 +550,18 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const [showEndConfirmModal, setShowEndConfirmModal] = useState(false);
   const [meetingEndedState, setMeetingEndedState] = useState(false);
   const [audioSpeakingPeers, setAudioSpeakingPeers] = useState({});
+
+  useEffect(() => {
+    if (showCollaboration) {
+      document.title = "ConnectVee · Collaboration";
+    } else if (!permissionsGranted) {
+      document.title = "ConnectVee · Join Meeting";
+    } else if (meetingEndedState) {
+      document.title = "ConnectVee · Meeting Ended";
+    } else {
+      document.title = "ConnectVee · Meeting";
+    }
+  }, [showCollaboration, permissionsGranted, meetingEndedState]);
 
   // ── AI Assistant transcript (reactive state for AIAssistantPanel) ──
   const [meetingTranscript, setMeetingTranscript] = useState([]);
@@ -2044,23 +2048,41 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     recorder.stop();
   };
 
-  const handleSaveMeeting = async () => {
+  const handleDownloadRecordingLocally = () => {
+    if (!recordedBlob || recordedBlob.size === 0) return;
+    const ext = recordedBlob.type.startsWith("video/mp4") ? "mp4" : "webm";
+    const safeName = (meetingName || "meeting").replace(/[^a-z0-9_-]+/gi, "_").slice(0, 48);
+    const url = URL.createObjectURL(recordedBlob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}_${Date.now()}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleSaveMeeting = async ({ retryCount = 0 } = {}) => {
     if (!grant || !recordedBlob || recordedBlob.size === 0) {
-      alert("No recording data found. The meeting will not be saved.");
-      goBackToDashboard();
+      setSaveError("No recording data found. The meeting cannot be saved.");
       return;
     }
-    if (recordingConsent?.active) {
-      alert("Waiting for recording finalization. Please try again.");
-      return;
+    if (recordingConsent?.active && retryCount === 0) {
+      sendMessage("recording-finish", {});
+      setSaveError("Waiting for recording finalization. Retrying...");
+      setIsSaving(true);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return handleSaveMeeting({ retryCount: 1 });
     }
+    setSaveError("");
+    setSaveLockerLocked(false);
     setIsSaving(true);
     try {
       const formData = new FormData();
       formData.append(
         "file",
         new File([recordedBlob], `meeting_${Date.now()}.${recordedBlob.type.startsWith("video/mp4") ? "mp4" : "webm"}`, {
-          type: recordedBlob.type,
+          type: recordedBlob.type || "video/webm",
         }),
       );
       formData.append("meeting_name", meetingName);
@@ -2077,16 +2099,66 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         method: "POST",
         body: formData,
       });
-      if (!res.ok) throw new Error("Failed to save");
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        const detail =
+          (typeof errPayload?.detail === "string" && errPayload.detail) ||
+          (typeof errPayload?.error === "string" && errPayload.error) ||
+          `Could not save meeting (HTTP ${res.status}).`;
+        if (res.status === 403 && /finish the consented recording/i.test(detail) && retryCount < 2) {
+          sendMessage("recording-finish", {});
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          return handleSaveMeeting({ retryCount: retryCount + 1 });
+        }
+        if (res.status === 423) {
+          const statusRes = await lockerFetch(`${BACKEND_URL}/locker/status`).catch(() => null);
+          const statusData = statusRes?.ok ? await statusRes.json().catch(() => ({})) : {};
+          setSaveLockerHasPassword(Boolean(statusData.has_password));
+          setSaveLockerLocked(true);
+        }
+        throw new Error(detail);
+      }
       if (openLockerAfterMeeting) {
         openSmartLockerAfterMeeting();
       } else {
         goBackToDashboard();
       }
     } catch (err) {
-      console.error(err);
-      alert("Failed to save meeting.");
+      console.error("[save-meeting]", err);
+      setSaveError(
+        err?.message || "Failed to save meeting. Please try again or download a local copy.",
+      );
     } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleUnlockAndSave = async () => {
+    setSaveError("");
+    if (saveLockerHasPassword && !saveUnlockPassword) {
+      setSaveError("Enter your Smart Locker password to unlock and save.");
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const res = await lockerFetch(`${BACKEND_URL}/locker/unlock`, {
+        method: "POST",
+        ...(saveLockerHasPassword
+          ? {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ password: saveUnlockPassword }),
+            }
+          : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Incorrect Smart Locker password.");
+      }
+      setSaveUnlockPassword("");
+      setSaveLockerLocked(false);
+      await handleSaveMeeting({ retryCount: 0 });
+    } catch (err) {
+      setSaveError(err?.message || "Could not unlock Smart Locker.");
       setIsSaving(false);
     }
   };
@@ -3194,7 +3266,15 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
           transcriptCount={finishedTranscript.current.length}
           recordingBytes={recordedBlob?.size || 0}
           meetingName={meetingName}
-          onSave={handleSaveMeeting}
+          saveError={saveError}
+          lockerLocked={saveLockerLocked}
+          lockerHasPassword={saveLockerHasPassword}
+          unlockPassword={saveUnlockPassword}
+          forgotPasswordUrl={`${LOGIN_APP_URL}/dashboard?lockerAction=reset-password&theme=${encodeURIComponent(theme)}`}
+          onUnlockPasswordChange={setSaveUnlockPassword}
+          onUnlockAndSave={handleUnlockAndSave}
+          onDownloadLocal={handleDownloadRecordingLocally}
+          onSave={() => handleSaveMeeting()}
           onDiscard={handleDiscard}
           onCancel={handleDiscard}
         />

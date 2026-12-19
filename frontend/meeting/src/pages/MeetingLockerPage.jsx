@@ -670,6 +670,14 @@ export default function MeetingLockerPage() {
                   <Unlock size={14} />
                   {unlocking ? "Verifying password..." : "Unlock Smart Locker"}
                 </button>
+                <div className="text-center pt-0.5">
+                  <a
+                    href={`${LOGIN_APP_URL}/dashboard?lockerAction=reset-password&theme=${encodeURIComponent(theme)}`}
+                    className="text-xs font-medium text-[var(--cv-accent)] hover:underline"
+                  >
+                    Forgot Locker password?
+                  </a>
+                </div>
               </form>
             ) : (
               <button

@@ -1,4 +1,4 @@
-import { UploadCloud, Lock, ShieldCheck, FileText, Video, Sparkles } from "lucide-react";
+import { UploadCloud, Lock, ShieldCheck, FileText, Video, Sparkles, Download, AlertCircle } from "lucide-react";
 import ConnectVeeLoader from "./ConnectVeeLoader";
 import { useTheme } from "../features/theme.jsx";
 
@@ -8,6 +8,14 @@ export default function SaveMeetingModal({
   transcriptCount = 0,
   recordingBytes = 0,
   meetingName = "",
+  saveError = "",
+  lockerLocked = false,
+  lockerHasPassword = false,
+  unlockPassword = "",
+  forgotPasswordUrl = "",
+  onUnlockPasswordChange,
+  onUnlockAndSave,
+  onDownloadLocal,
   onSave,
   onDiscard,
   onCancel,
@@ -36,7 +44,7 @@ export default function SaveMeetingModal({
           <ConnectVeeLoader
             size="md"
             message="Saving to your Smart Meeting Locker..."
-            submessage="Uploading encrypted recording and queuing AI summary"
+            submessage="Uploading recording and queuing AI summary"
             className="py-4"
           />
         ) : (
@@ -111,6 +119,76 @@ export default function SaveMeetingModal({
               </div>
             </div>
 
+            {saveError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  background: "rgba(239, 68, 68, 0.1)",
+                  borderColor: "rgba(239, 68, 68, 0.3)",
+                  color: "var(--cv-danger)",
+                }}
+              >
+                <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
+            {lockerLocked && onUnlockAndSave && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onUnlockAndSave();
+                }}
+                className="space-y-2.5 rounded-2xl border p-3.5"
+                style={{
+                  background: "var(--cv-surface-muted)",
+                  borderColor: "var(--cv-border-strong)",
+                }}
+              >
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--cv-text-muted)" }}>
+                  Your Smart Meeting Locker is locked. Unlock it to save this recording.
+                </p>
+                {lockerHasPassword && (
+                  <input
+                    type="password"
+                    value={unlockPassword}
+                    onChange={(e) => onUnlockPasswordChange?.(e.target.value)}
+                    placeholder="Enter Smart Locker password"
+                    aria-label="Smart Locker password"
+                    className="cv-input w-full rounded-xl px-3 py-2 text-xs"
+                    autoFocus
+                  />
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  {lockerHasPassword && forgotPasswordUrl ? (
+                    <a
+                      href={forgotPasswordUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] hover:underline"
+                      style={{ color: "var(--cv-accent)" }}
+                    >
+                      Forgot Locker password?
+                    </a>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="submit"
+                    disabled={isSaving || (lockerHasPassword && !unlockPassword)}
+                    className="px-4 py-1.5 rounded-full text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                    style={{
+                      background: "var(--cv-accent)",
+                      color: "var(--cv-accent-contrast)",
+                    }}
+                  >
+                    Unlock &amp; Save
+                  </button>
+                </div>
+              </form>
+            )}
+
             {/* Privacy Notice */}
             <div className="flex items-start gap-2 text-[11px] px-1" style={{ color: "var(--cv-text-muted)" }}>
               <ShieldCheck size={14} className="shrink-0 mt-0.5" style={{ color: "var(--cv-emerald)" }} />
@@ -131,8 +209,25 @@ export default function SaveMeetingModal({
                 }}
               >
                 <Lock size={15} />
-                <span>Save to Locker</span>
+                <span>{saveError ? "Retry Save to Locker" : "Save to Locker"}</span>
               </button>
+
+              {saveError && hasRecording && onDownloadLocal && (
+                <button
+                  type="button"
+                  onClick={onDownloadLocal}
+                  disabled={isSaving}
+                  className="w-full flex items-center justify-center gap-2 font-medium py-2.5 rounded-full text-xs border transition-all cursor-pointer"
+                  style={{
+                    borderColor: "var(--cv-border-strong)",
+                    color: "var(--cv-text)",
+                    background: "var(--cv-surface-muted)",
+                  }}
+                >
+                  <Download size={13} />
+                  <span>Download Recording Locally</span>
+                </button>
+              )}
 
               <button
                 type="button"

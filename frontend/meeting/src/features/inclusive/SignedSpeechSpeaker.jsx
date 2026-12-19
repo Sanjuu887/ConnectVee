@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { AI_BACKEND_URL } from "../../config/networkConfig";
 
 /**
  * Plays remote Sign-to-Speech captions aloud for all room participants
@@ -117,7 +118,7 @@ export default function SignedSpeechSpeaker({
       callbacksRef.current.onPlayback?.(true);
       callbacksRef.current.onStatusChange?.(`Speaking signed caption: "${entry.text}"`);
       try {
-        const resp = await fetch("/ai-api/api/tts", {
+        const resp = await fetch(`${AI_BACKEND_URL}/api/tts`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: entry.text, language: "en-US" }),

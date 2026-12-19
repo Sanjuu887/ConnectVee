@@ -1,5 +1,15 @@
+import { BACKEND_URL } from "../../config/networkConfig";
+
 const tokenKey = "connectvee_locker_token";
 let mediaReset = Promise.resolve();
+
+function clearRemoteMediaSession(token = null) {
+  const headers = token ? { Authorization: "Bearer " + token } : undefined;
+  return fetch(`${BACKEND_URL}/locker/media-session`, {
+    method: "DELETE",
+    ...(headers ? { headers } : {}),
+  }).catch(() => {});
+}
 
 function isJwtExpired(token, skewSeconds = 30) {
   if (typeof token !== "string") return false;
@@ -22,7 +32,7 @@ export function getStoredLockerToken() {
   if (!token) return null;
   if (isJwtExpired(token, 15)) {
     sessionStorage.removeItem(tokenKey);
-    mediaReset = fetch("/api/locker/media-session", { method: "DELETE" }).catch(() => {});
+    mediaReset = clearRemoteMediaSession();
     return null;
   }
   return token;
@@ -40,7 +50,7 @@ export function receiveLockerToken() {
   } else {
     sessionStorage.removeItem(tokenKey);
   }
-  mediaReset = fetch("/api/locker/media-session", { method: "DELETE" }).catch(() => {});
+  mediaReset = clearRemoteMediaSession();
 }
 
 export async function lockerFetch(url, options = {}) {
@@ -53,7 +63,7 @@ export async function lockerFetch(url, options = {}) {
   if (response.status === 401) {
     if (sessionStorage.getItem(tokenKey) === token) {
       sessionStorage.removeItem(tokenKey);
-      mediaReset = fetch("/api/locker/media-session", { method: "DELETE" }).catch(() => {});
+      mediaReset = clearRemoteMediaSession();
     }
     throw new Error("Your Locker session expired. Reopen it from the signed-in portal.");
   }
@@ -61,6 +71,26 @@ export async function lockerFetch(url, options = {}) {
 }
 
 export async function clearLockerSession() {
+  const token = sessionStorage.getItem(tokenKey);
   sessionStorage.removeItem(tokenKey);
-  await fetch("/api/locker/media-session", { method: "DELETE" });
+  await clearRemoteMediaSession(token && !isJwtExpired(token, 0) ? token : null);
+}
+
+export async function requestMediaTicket(meetingId) {
+  const response = await lockerFetch(`${BACKEND_URL}/locker/media-session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ meeting_id: Number(meetingId) }),
+  });
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    const error = new Error(
+      typeof errData.detail === "string"
+        ? errData.detail
+        : "Could not authorize recording playback.",
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
 }

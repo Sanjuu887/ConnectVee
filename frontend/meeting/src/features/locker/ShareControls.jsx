@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
+import { BACKEND_URL } from "../../config/networkConfig";
 import { lockerFetch } from "./session";
 
 export default function ShareControls({ meetingId }) {
-  const url = `/api/meeting/${meetingId}/shares`;
+  const url = `${BACKEND_URL}/meeting/${meetingId}/shares`;
   const [recipients, setRecipients] = useState([]);
   const [recipient, setRecipient] = useState("");
   const [error, setError] = useState("");
