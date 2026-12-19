@@ -12,7 +12,11 @@ import cv2
 from PIL import Image
 
 logger = logging.getLogger(__name__)
-GIF_CACHE_DIR = Path(__file__).resolve().parent.parent / ".inclusive-cache"
+try:
+    from config import INCLUSIVE_CACHE_DIR as _INCLUSIVE_CACHE_DIR
+    GIF_CACHE_DIR = Path(_INCLUSIVE_CACHE_DIR)
+except Exception:
+    GIF_CACHE_DIR = Path(__file__).resolve().parent.parent / ".inclusive-cache"
 MAX_GIF_FRAMES = 48
 PREVIEW_WIDTH = 480
 SAMPLE_FPS = 12

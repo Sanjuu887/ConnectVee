@@ -17,8 +17,9 @@ from models.db import (
     validate_locker_password,
     verify_locker_password,
 )
+from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field
-from services.locker_auth import bearer_token, firebase_app, locker_uid, media_uid, verify_token
+from services.locker_auth import bearer_token, firebase_app, issue_media_ticket, locker_uid, media_uid, verify_token
 
 
 def unlocked_locker_uid(uid: str = Depends(locker_uid)) -> str:
@@ -49,7 +50,15 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from config import DB_FILE, GROQ_API_KEY, GROQ_MODEL, UPLOAD_FOLDER
+from config import (
+    DB_FILE,
+    GROQ_API_KEY,
+    GROQ_MAX_AUDIO_BYTES,
+    GROQ_MODEL,
+    IS_PRODUCTION,
+    LOCKER_MEDIA_TICKET_TTL_SECONDS,
+    UPLOAD_FOLDER,
+)
 from routes.inclusive import ASSETS as INCLUSIVE_TRACKER, router as inclusive_router
 from routes.rooms import active_rooms, router as rooms_router
 from services.recording_consent import invalidate_recording, publish_recording_state, require_recording_grant
@@ -102,6 +111,13 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
             if not os.path.exists(video_path):
                 print(f"[Summarize] Video file not found: {video_path}")
                 return
+            file_size = os.path.getsize(video_path)
+            if file_size > GROQ_MAX_AUDIO_BYTES:
+                print(
+                    f"[Summarize] Recording {video_filename} ({file_size} bytes) exceeds "
+                    f"GROQ_MAX_AUDIO_BYTES ({GROQ_MAX_AUDIO_BYTES} bytes); skipping Whisper fallback."
+                )
+                return
 
             ext = Path(video_filename).suffix.lower()
             mime = "video/mp4" if ext == ".mp4" else "audio/wav" if ext == ".wav" else "audio/webm"
@@ -137,6 +153,7 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
                 
                 if transcript.strip():
                     db = sqlite3.connect(DB_FILE)
+                    db.execute("PRAGMA busy_timeout = 5000")
                     db.execute("PRAGMA foreign_keys = ON")
                     db.execute(
                         "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
@@ -181,6 +198,7 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
 
         # Save to DB using a separate connection (thread-safe)
         db = sqlite3.connect(DB_FILE)
+        db.execute("PRAGMA busy_timeout = 5000")
         db.execute("PRAGMA foreign_keys = ON")
         db.execute(
             "INSERT INTO summaries (meeting_id, content) VALUES (?, ?)",
@@ -200,17 +218,58 @@ app = FastAPI()
 
 from fastapi.staticfiles import StaticFiles
 
-_cors_origins = os.environ.get("CORS_ORIGINS", "*")
-ALLOWED_ORIGINS = [o.strip() for o in _cors_origins.split(",")] if _cors_origins != "*" else ["*"]
+_DEFAULT_DEV_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
 
-print(f"[main.py] CORS allowed_origins = {ALLOWED_ORIGINS}")
+
+def _resolve_cors_settings():
+    raw = os.environ.get("CORS_ORIGINS", "").strip()
+    regex = os.environ.get("CORS_ORIGIN_REGEX", "").strip() or None
+    if not raw:
+        if IS_PRODUCTION:
+            print(
+                "[main.py] WARNING: CORS_ORIGINS is not set in production. "
+                "Set explicit comma-separated Portal and Meeting URLs."
+            )
+            return [], regex, False
+        return _DEFAULT_DEV_ORIGINS, regex, True
+
+    parsed = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    if "*" in parsed:
+        if IS_PRODUCTION:
+            print(
+                "[main.py] ERROR: Wildcard CORS_ORIGINS='*' is disallowed in production with credentials. "
+                "Set explicit Portal and Meeting origins."
+            )
+            explicit = [o for o in parsed if o != "*"]
+            return explicit, regex, bool(explicit)
+        # Never combine wildcard '*' with allow_credentials=True.
+        return ["*"], None, False
+
+    return parsed, regex, bool(parsed)
+
+
+ALLOWED_ORIGINS, ALLOWED_ORIGIN_REGEX, ALLOW_CREDENTIALS = _resolve_cors_settings()
+
+print(
+    f"[main.py] CORS allowed_origins={ALLOWED_ORIGINS} "
+    f"allow_origin_regex={ALLOWED_ORIGIN_REGEX!r} allow_credentials={ALLOW_CREDENTIALS}"
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
+    allow_credentials=ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Type"],
 )
 
 app.include_router(rooms_router)
@@ -280,32 +339,81 @@ async def revoke_share(meeting_id: int, share: MeetingShare, uid: str = Depends(
     return {"status": "revoked"}
 
 
-@app.post("/locker/media-session")
-async def media_session(request: Request):
-    token = bearer_token(request)
-    claims = await run_in_threadpool(verify_token, token)
-    if is_locker_locked(claims["uid"]):
-        raise HTTPException(
-            423,
-            "Smart Meeting Locker is locked. Unlock with your ConnectVee identity to access media.",
-        )
-    if len(token) > 3800:
-        raise HTTPException(422, "Firebase token is too large for the media session")
-    import time
+def _cookie_options():
+    secure = IS_PRODUCTION or os.getenv("LOCKER_SECURE_COOKIE", "1") == "1"
+    samesite = "none" if IS_PRODUCTION else "lax"
+    return {"httponly": True, "secure": secure, "samesite": samesite}
 
-    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
-    response.set_cookie(
-        "connectvee_locker_media", token, path="/api/video/",
-        max_age=max(0, int(claims["exp"] - time.time())),
-        httponly=True, samesite="strict",
-        secure=os.getenv("LOCKER_SECURE_COOKIE", "1") == "1",
+
+def _authorized_video_record(uid: str, *, meeting_id: int | None = None, filename: str | None = None):
+    if meeting_id is not None:
+        return conn.execute(
+            """
+            SELECT meeting_id, video_url FROM meetings
+            WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
+                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+            ))
+            """,
+            (meeting_id, uid, uid),
+        ).fetchone()
+    if filename:
+        return conn.execute(
+            """
+            SELECT meeting_id, video_url FROM meetings
+            WHERE video_url = ? AND (owner_uid = ? OR EXISTS (
+                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+            ))
+            """,
+            (filename, uid, uid),
+        ).fetchone()
+    return None
+
+
+@app.post("/locker/media-session")
+async def media_session(request: Request, uid: str = Depends(unlocked_locker_uid)):
+    """Issue a short-lived signed playback ticket bound to the user and recording."""
+    body = await _optional_json_body(request)
+    raw_meeting_id = body.get("meeting_id")
+    if raw_meeting_id is None:
+        raw_meeting_id = request.query_params.get("meeting_id")
+    raw_filename = body.get("filename") or request.query_params.get("filename")
+
+    meeting_id = None
+    if raw_meeting_id is not None and str(raw_meeting_id).strip() != "":
+        try:
+            meeting_id = int(raw_meeting_id)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Invalid meeting_id") from None
+
+    filename = str(raw_filename).strip() if isinstance(raw_filename, str) and raw_filename.strip() else None
+    if meeting_id is None and not filename:
+        raise HTTPException(422, "Provide meeting_id or filename to authorize playback")
+
+    row = _authorized_video_record(uid, meeting_id=meeting_id, filename=filename)
+    if not row or not row[1]:
+        raise HTTPException(404, "Recording not found")
+
+    resolved_meeting_id, video_filename = row[0], os.path.basename(str(row[1]).replace("\\", "/"))
+    filepath = recording_path(video_filename)
+    if not filepath or not os.path.isfile(filepath):
+        raise HTTPException(404, "Recording not found")
+
+    ticket_data = issue_media_ticket(
+        uid=uid,
+        filename=video_filename,
+        meeting_id=resolved_meeting_id,
+        ttl_seconds=LOCKER_MEDIA_TICKET_TTL_SECONDS,
     )
-    return response
+    video_url = f"/video/{quote(video_filename)}?ticket={quote(ticket_data['ticket'], safe='')}"
+    return JSONResponse(
+        {**ticket_data, "meeting_id": resolved_meeting_id, "video_url": video_url},
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.delete("/locker/media-session")
 async def clear_media_session(request: Request):
-    token = bearer_token(request) if "authorization" in request.headers else request.cookies.get("connectvee_locker_media")
+    token = bearer_token(request)
     if token:
         try:
             claims = await run_in_threadpool(verify_token, token)
@@ -313,8 +421,10 @@ async def clear_media_session(request: Request):
                 set_locker_locked(claims["uid"], True)
         except HTTPException:
             pass
-    response = Response(status_code=204)
-    response.delete_cookie("connectvee_locker_media", path="/api/video/")
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    cookie_opts = _cookie_options()
+    response.delete_cookie("connectvee_locker_media", path="/api/video/", **cookie_opts)
+    response.delete_cookie("connectvee_locker_media", path="/video/", **cookie_opts)
     return response
 
 
@@ -334,6 +444,11 @@ async def _optional_json_body(request: Request) -> dict:
 class LockerPasswordUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     current_password: str | None = None
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class LockerPasswordReset(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     new_password: str = Field(min_length=1, max_length=128)
 
 
@@ -374,7 +489,9 @@ async def lock_locker(request: Request, uid: str = Depends(locker_uid)):
         {"locked": True, "has_password": has_pw, "account_uid": uid},
         headers={"Cache-Control": "private, no-store"},
     )
-    response.delete_cookie("connectvee_locker_media", path="/api/video/")
+    cookie_opts = _cookie_options()
+    response.delete_cookie("connectvee_locker_media", path="/api/video/", **cookie_opts)
+    response.delete_cookie("connectvee_locker_media", path="/video/", **cookie_opts)
     return response
 
 
@@ -423,6 +540,43 @@ async def update_locker_password(payload: LockerPasswordUpdate, uid: str = Depen
     )
 
 
+@app.post("/locker/password/reset")
+async def reset_locker_password(payload: LockerPasswordReset, request: Request):
+    """Reset the Smart Locker password after fresh main-account Firebase re-authentication.
+
+    Only replaces the scrypt hash in locker_states; existing recordings, transcripts,
+    summaries, and share grants are never deleted or altered.
+    """
+    import time
+
+    token = bearer_token(request)
+    claims = await run_in_threadpool(verify_token, token)
+    uid = claims.get("uid")
+    if not isinstance(uid, str) or not uid:
+        raise HTTPException(401, "Invalid Firebase token identity")
+
+    auth_time = claims.get("auth_time")
+    if not isinstance(auth_time, (int, float)) or (time.time() - auth_time) > 300:
+        raise HTTPException(
+            403,
+            "Verify your main ConnectVee account password again before resetting your Smart Locker password.",
+        )
+
+    err = validate_locker_password(payload.new_password)
+    if err:
+        raise HTTPException(422, err)
+
+    set_locker_password(uid, payload.new_password)
+    return JSONResponse(
+        {
+            "has_password": True,
+            "locked": is_locker_locked(uid),
+            "message": "Smart Locker password reset. Your existing recordings and transcripts are preserved.",
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @app.post("/save-meeting")
 async def save_meeting(
     file: UploadFile = File(...),
@@ -449,15 +603,15 @@ async def save_meeting(
         # Store just the filename so the /video/<filename> endpoint can serve it
         video_filename = os.path.basename(filepath)
 
-        cur.execute(
+        cursor = conn.execute(
             "INSERT INTO meetings (meeting_name, video_url, owner_uid) VALUES (?, ?, ?)",
             (meeting_name, video_filename, uid),
         )
-        meeting_id = cur.lastrowid
+        meeting_id = cursor.lastrowid
 
         # Persist the client-side transcript if provided
         if client_transcript:
-            cur.execute(
+            conn.execute(
                 "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
                 (meeting_id, client_transcript),
             )
@@ -472,10 +626,10 @@ async def save_meeting(
                 meeting_name=meeting_name,
             )
     except Exception as e:
-        print(f"[save-meeting] Error: {e}")
+        print(f"[save-meeting] Error: {type(e).__name__}: {e}")
         conn.rollback()
         Path(filepath).unlink(missing_ok=True)
-        return Response(status_code=500, content="Could not save the recording")
+        return JSONResponse(status_code=500, content={"detail": "Could not save the recording."})
 
     invalidate_recording(room)
     try:
@@ -678,8 +832,8 @@ async def summarize_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_
         conn.commit()
         return {"status": "ok", "summary": summary}
     except Exception as e:
-        print(f"[summarize] Error: {e}")
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        print(f"[summarize] Error: {type(e).__name__}")
+        return JSONResponse(status_code=500, content={"error": "Failed to generate meeting summary."})
 
 
 @app.post("/translate")
@@ -697,6 +851,8 @@ async def translate_text(request: Request, uid: str = Depends(locker_uid)):
 
     if not isinstance(text, str) or not text.strip():
         return JSONResponse(status_code=400, content={"error": "No text provided"})
+    if len(text) > 20000:
+        return JSONResponse(status_code=413, content={"error": "Text is too long to translate"})
     if not isinstance(target_language, str) or not isinstance(source_language, str):
         return JSONResponse(status_code=400, content={"error": "Invalid language"})
     if target_language == source_language:
@@ -740,6 +896,10 @@ async def translate_text(request: Request, uid: str = Depends(locker_uid)):
 
 @app.get("/health")
 async def health_check():
+    try:
+        conn.execute("SELECT 1").fetchone()
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy"})
     return {"status": "healthy"}
 
 
@@ -780,10 +940,11 @@ if __name__ == "__main__":
 
     import uvicorn
 
-    host=os.environ.get("BACKEND_HOST","0.0.0.0")
-    port=int(os.environ.get("BACKEND_PORT",8000))
+    host = os.environ.get("BACKEND_HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT") or os.environ.get("BACKEND_PORT", 8000))
 
     print(f"[main.py] running on {host}:{port}")
 
-    reload_enabled = os.environ.get("BACKEND_RELOAD", "1") == "1"
-    uvicorn.run("main:app",host=host,port=port,reload=reload_enabled,ws="websockets")
+    default_reload = "0" if IS_PRODUCTION else "1"
+    reload_enabled = os.environ.get("BACKEND_RELOAD", default_reload) == "1"
+    uvicorn.run("main:app", host=host, port=port, reload=reload_enabled, ws="websockets")

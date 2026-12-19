@@ -4,9 +4,17 @@ import hashlib
 import hmac
 import os
 import sqlite3
-from config import DB_FILE
+from pathlib import Path
+from config import DB_FILE, IS_PRODUCTION
 
+Path(DB_FILE).parent.mkdir(parents=True, exist_ok=True)
 conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+conn.execute("PRAGMA busy_timeout = 5000")
+if IS_PRODUCTION or os.getenv("SQLITE_WAL", "0") == "1":
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.OperationalError:
+        pass
 conn.execute("PRAGMA foreign_keys = ON")
 cur = conn.cursor()
 

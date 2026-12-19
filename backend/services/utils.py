@@ -2,57 +2,66 @@ import os
 import uuid
 import importlib
 from pathlib import PureWindowsPath
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 
 
-# Resolve UPLOAD_FOLDER whether this module is imported as part of the package
-# (`backend.config`) or when running from the `backend/` directory where
-# the module is available as `config` at top-level. Try several import
-# strategies to be resilient to different working directories / uvicorn invocation.
-def _resolve_upload_folder():
+def _resolve_config_values():
     names = ("backend.config", "config")
     for nm in names:
         try:
             cfg = importlib.import_module(nm)
-            return getattr(cfg, "UPLOAD_FOLDER")
+            return getattr(cfg, "UPLOAD_FOLDER"), getattr(cfg, "MAX_UPLOAD_BYTES", 100 * 1024 * 1024)
         except Exception:
             continue
-    # As a last resort, try a relative import (works when package is used).
     try:
-        # This will work when imported as a package (e.g. `import backend.services.utils`).
-        from ..config import UPLOAD_FOLDER as _UP
+        from ..config import UPLOAD_FOLDER as _UP, MAX_UPLOAD_BYTES as _MAX
 
-        return _UP
+        return _UP, _MAX
     except Exception:
         raise RuntimeError(
             "Could not import UPLOAD_FOLDER from backend.config or config. "
-            "Make sure to run the app from the project root (`uvicorn backend.main:app`) "
-            "or install the package path correctly."
+            "Make sure to run the app from the configured root directory."
         )
 
 
-UPLOAD_FOLDER = _resolve_upload_folder()
+UPLOAD_FOLDER, MAX_UPLOAD_BYTES = _resolve_config_values()
 
 
-def save_uploaded_file(uploaded_file: UploadFile):
+def save_uploaded_file(uploaded_file: UploadFile, max_bytes: int | None = None):
     """Save an incoming FastAPI UploadFile to the uploads folder and return (file_id, filepath).
 
-    This reads the streaming interface safely and closes the file.
+    Streams chunks safely, enforces max_bytes, removes partial files on overflow, and closes input.
     """
+    limit = MAX_UPLOAD_BYTES if max_bytes is None else max_bytes
     os.makedirs(UPLOAD_FOLDER, exist_ok=True)
     file_id = str(uuid.uuid4())
     extension = PureWindowsPath(uploaded_file.filename or "").suffix.lower()
     filepath = os.path.join(UPLOAD_FOLDER, file_id + (".mp4" if extension == ".mp4" else ".webm"))
-    # UploadedFile exposes .file (a SpooledTemporaryFile) which we should read in chunks
     CHUNK_SIZE = 1024 * 1024
-    with open(filepath, "wb") as out_f:
-        while True:
-            chunk = uploaded_file.file.read(CHUNK_SIZE)
-            if not chunk:
-                break
-            out_f.write(chunk)
+    total_bytes = 0
     try:
-        uploaded_file.file.close()
+        with open(filepath, "wb") as out_f:
+            while True:
+                chunk = uploaded_file.file.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Recording exceeds the maximum upload size of {limit // (1024 * 1024)} MB.",
+                    )
+                out_f.write(chunk)
     except Exception:
-        pass
+        try:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+        except OSError:
+            pass
+        raise
+    finally:
+        try:
+            uploaded_file.file.close()
+        except Exception:
+            pass
     return file_id, filepath

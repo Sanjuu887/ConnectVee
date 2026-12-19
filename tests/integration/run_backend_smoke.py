@@ -172,14 +172,14 @@ def check_app():
         assert client.delete(f"/delete-meeting/{meeting}", headers=recipient).status_code == 404
         assert client.post(f"/summarize/{meeting}", headers=recipient).status_code == 404
         with TestClient(app) as player:
-            session = player.post("/locker/media-session", headers=recipient)
-            assert session.status_code == 204
-            assert "HttpOnly" in session.headers["set-cookie"]
-            media_cookie = {"Cookie": "connectvee_locker_media=" + session.cookies["connectvee_locker_media"],
-                            "Range": "bytes=0-2"}
-            assert player.get(video_url, headers=media_cookie).status_code == 206
+            session = player.post("/locker/media-session", headers=recipient, json={"meeting_id": meeting})
+            assert session.status_code == 200
+            assert "set-cookie" not in session.headers
+            ticket_info = session.json()
+            assert ticket_info["ticket"] and ticket_info["video_url"].startswith("/video/")
+            assert player.get(ticket_info["video_url"], headers={"Range": "bytes=0-2"}).status_code == 206
             assert client.request("DELETE", share_url, json=payload).status_code == 200
-            assert player.get(video_url, headers=media_cookie).status_code == 404
+            assert player.get(ticket_info["video_url"], headers={"Range": "bytes=0-2"}).status_code == 404
         assert client.get("/meetings", headers=recipient).json()["meetings"] == []
         assert client.get(details_url, headers=recipient).status_code == 404
         assert client.head(video_url, headers=recipient).status_code == 404
@@ -304,10 +304,12 @@ def check_recording_consent():
                 assert not state(guest)["active"]
                 assert not state(late)["active"]
                 require_recording_grant(active_rooms[room], second, ready_to_save=True)
-            assert not state(host)["active"]
-            assert not state(guest)["active"]
-            assert host.receive_json()["type"] == "user-left"
-            assert guest.receive_json()["type"] == "user-left"
+                # Close and drain broadcasts before ExitStack cancels the server task on Windows/AnyIO.
+                late.close()
+                assert not state(host)["active"]
+                assert not state(guest)["active"]
+                assert host.receive_json()["type"] == "user-left"
+                assert guest.receive_json()["type"] == "user-left"
     print("PASS participant-wise recording consent: independent decline/exclusion, withdrawal, late join, room isolation and host-only grant")
 
 
@@ -626,6 +628,186 @@ def check_wav_speech_fallback():
     print("PASS WAV fallback: PCM validation, membership, isolation, rate limit, provider failure and response")
 
 
+def check_media_tickets_and_production_hardening():
+    import io
+    import time as _time
+    from fastapi.testclient import TestClient
+    from main import app, conn, uploads_dir, _resolve_cors_settings
+    from services.locker_auth import issue_media_ticket, verify_media_ticket
+    from services.utils import save_uploaded_file
+    from fastapi import HTTPException, UploadFile
+
+    secret = "test-ticket-secret-value-1234567890"
+    with (
+        patch.dict(os.environ, {"LOCKER_MEDIA_TICKET_SECRET": secret, "LOCKER_MEDIA_TICKET_TTL_SECONDS": "120"}),
+        patch("main.LOCKER_MEDIA_TICKET_TTL_SECONDS", 120),
+    ):
+        with TestClient(app) as client, patch("services.locker_auth.verify_token", side_effect=test_verify):
+            # Health check stays healthy
+            assert client.get("/health").status_code == 200
+            assert client.get("/health").json()["status"] == "healthy"
+
+            # Create two recordings (one owned by host, one owned by other)
+            host_file = "ticket-host.webm"
+            other_file = "ticket-other.webm"
+            host_path = Path(uploads_dir) / host_file
+            other_path = Path(uploads_dir) / other_file
+            host_path.write_bytes(b"0123456789abcdef")
+            other_path.write_bytes(b"fedcba9876543210")
+            try:
+                with conn:
+                    conn.execute("DELETE FROM locker_states WHERE uid IN ('fixture-host', 'fixture-other')")
+                    m_host = conn.execute(
+                        "INSERT INTO meetings (meeting_name, video_url, owner_uid) VALUES ('HostRec', ?, 'fixture-host')",
+                        (host_file,),
+                    ).lastrowid
+                    m_other = conn.execute(
+                        "INSERT INTO meetings (meeting_name, video_url, owner_uid) VALUES ('OtherRec', ?, 'fixture-other')",
+                        (other_file,),
+                    ).lastrowid
+
+                host_h = {"Authorization": "Bearer fixture.host.valid"}
+                other_h = {"Authorization": "Bearer fixture.other.valid"}
+
+                # Reject cookie-only playback (cross-origin cookie dependency removed)
+                assert client.get(
+                    f"/video/{host_file}",
+                    headers={"Cookie": "connectvee_locker_media=fixture.host.valid"},
+                ).status_code == 401
+
+                # Unauthenticated / wrong-user media-session requests fail
+                assert client.post("/locker/media-session", json={"meeting_id": m_host}).status_code == 401
+                assert client.post("/locker/media-session", headers=other_h, json={"meeting_id": m_host}).status_code == 404
+
+                # Owner requests signed ticket — NO cookie is set
+                res = client.post("/locker/media-session", headers=host_h, json={"meeting_id": m_host})
+                assert res.status_code == 200, res.text
+                assert "set-cookie" not in {k.lower() for k in res.headers.keys()}
+                data = res.json()
+                assert data["filename"] == host_file
+                assert data["expires_in"] == 120
+                assert data["video_url"].startswith(f"/video/{host_file}?ticket=")
+                ticket = data["ticket"]
+
+                # Valid ticket serves full, HEAD, and HTTP Range requests
+                head = client.head(data["video_url"])
+                assert head.status_code == 200 and head.headers["content-length"] == "16"
+                part = client.get(data["video_url"], headers={"Range": "bytes=2-5"})
+                assert (part.status_code, part.content) == (206, b"2345")
+                tail = client.get(data["video_url"], headers={"Range": "bytes=-4"})
+                assert (tail.status_code, tail.content) == (206, b"cdef")
+                assert client.get(data["video_url"], headers={"Range": "bytes=100-"}).status_code == 416
+
+                # Ticket bound to host_file MUST NOT authorize other_file
+                assert client.get(f"/video/{other_file}?ticket={ticket}").status_code == 403
+
+                # Tampered / malformed / empty tickets MUST fail
+                tampered = ticket[:-1] + ("A" if ticket[-1] != "A" else "B")
+                assert client.get(f"/video/{host_file}?ticket={tampered}").status_code == 401
+                assert client.get(f"/video/{host_file}?ticket=bad.ticket").status_code == 401
+                assert client.get(f"/video/{host_file}?ticket=").status_code == 401
+
+                # Expired ticket MUST fail
+                expired_ticket = issue_media_ticket("fixture-host", host_file, ttl_seconds=30)["ticket"]
+                with patch("services.locker_auth.time.time", return_value=_time.time() + 120):
+                    assert client.get(f"/video/{host_file}?ticket={expired_ticket}").status_code == 401
+
+                # Malformed Authorization header takes precedence over a valid ticket
+                assert client.get(
+                    data["video_url"],
+                    headers={"Authorization": "Basic invalid"},
+                ).status_code == 401
+
+                # Locking the Locker immediately invalidates unexpired tickets (423)
+                assert client.post("/locker/lock", headers=host_h).status_code == 200
+                assert client.get(data["video_url"]).status_code == 423
+                assert client.post("/locker/media-session", headers=host_h, json={"meeting_id": m_host}).status_code == 423
+                assert client.post("/locker/unlock", headers=host_h).status_code == 200
+                assert client.get(data["video_url"], headers={"Range": "bytes=0-1"}).status_code == 206
+
+                # Shared recipient gets a ticket bound to recipient, revoked immediately on DELETE share
+                with conn:
+                    conn.execute("INSERT INTO meeting_shares VALUES (?, 'fixture-other')", (m_host,))
+                rec_res = client.post("/locker/media-session", headers=other_h, json={"meeting_id": m_host})
+                assert rec_res.status_code == 200
+                rec_url = rec_res.json()["video_url"]
+                assert client.get(rec_url, headers={"Range": "bytes=0-3"}).status_code == 206
+                with conn:
+                    conn.execute("DELETE FROM meeting_shares WHERE meeting_id = ?", (m_host,))
+                assert client.get(rec_url, headers={"Range": "bytes=0-3"}).status_code == 404
+
+                # Wrong secret rejects ticket
+                with patch.dict(os.environ, {"LOCKER_MEDIA_TICKET_SECRET": "a-completely-different-secret-xyz"}):
+                    assert client.get(data["video_url"]).status_code == 401
+
+                # Direct unit check of verify_media_ticket
+                assert verify_media_ticket(ticket, host_file) == "fixture-host"
+
+                # Forgot / Reset Smart Locker password requires fresh auth_time and preserves recordings
+                with conn:
+                    conn.execute(
+                        "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
+                        (m_host, "[00:00:01] Host: Preserved transcript"),
+                    )
+                assert client.post("/locker/lock", headers=host_h, json={"password": "OldLockerPassword1"}).status_code == 200
+                # Unauthenticated rejected
+                assert client.post("/locker/password/reset", json={"new_password": "ResetPassword99"}).status_code == 401
+                # Missing auth_time rejected
+                with patch("main.verify_token", side_effect=test_verify):
+                    assert client.post("/locker/password/reset", headers=host_h, json={"new_password": "ResetPassword99"}).status_code == 403
+                # Stale auth_time (>5m old) rejected
+                def _verify_stale(tok):
+                    return {"uid": "fixture-host", "name": "Host", "auth_time": int(_time.time()) - 600}
+                with patch("main.verify_token", side_effect=_verify_stale):
+                    assert client.post("/locker/password/reset", headers=host_h, json={"new_password": "ResetPassword99"}).status_code == 403
+                # Fresh auth_time succeeds, preserves recording + transcript, rejects old password, accepts new
+                def _verify_fresh(tok):
+                    return {"uid": "fixture-host", "name": "Host", "auth_time": int(_time.time()) - 10}
+                with patch("main.verify_token", side_effect=_verify_fresh):
+                    assert client.post("/locker/password/reset", headers=host_h, json={"new_password": "short"}).status_code == 422
+                    reset_res = client.post("/locker/password/reset", headers=host_h, json={"new_password": "ResetPassword99"})
+                    assert reset_res.status_code == 200 and reset_res.json()["has_password"] is True
+                assert client.post("/locker/unlock", headers=host_h, json={"password": "OldLockerPassword1"}).status_code == 403
+                assert client.post("/locker/unlock", headers=host_h, json={"password": "ResetPassword99"}).status_code == 200
+                preserved = client.get(f"/meeting/{m_host}", headers=host_h)
+                assert preserved.status_code == 200
+                preserved_data = preserved.json()
+                assert preserved_data["video_url"] == host_file
+                assert "Preserved transcript" in (preserved_data["transcript"] or "")
+                assert host_path.is_file() and host_path.read_bytes() == b"0123456789abcdef"
+            finally:
+                with conn:
+                    conn.execute("DELETE FROM meetings WHERE video_url IN (?, ?)", (host_file, other_file))
+                host_path.unlink(missing_ok=True)
+                other_path.unlink(missing_ok=True)
+
+            # Upload size limit enforcement deletes partial file and returns 413
+            oversized = UploadFile(filename="big.webm", file=io.BytesIO(b"x" * 2048))
+            before_files = set(Path(uploads_dir).iterdir())
+            try:
+                save_uploaded_file(oversized, max_bytes=1024)
+                raise AssertionError("Oversized upload should have raised 413")
+            except HTTPException as exc:
+                assert exc.status_code == 413
+            assert set(Path(uploads_dir).iterdir()) == before_files
+
+            # CORS policy never combines wildcard '*' with credentials
+            with patch("main.IS_PRODUCTION", True), patch.dict(os.environ, {"CORS_ORIGINS": "*"}):
+                origins, _, creds = _resolve_cors_settings()
+                assert "*" not in origins and creds is False
+            with patch("main.IS_PRODUCTION", False), patch.dict(os.environ, {"CORS_ORIGINS": "*"}):
+                origins, _, creds = _resolve_cors_settings()
+                assert origins == ["*"] and creds is False
+            with patch("main.IS_PRODUCTION", True), patch.dict(
+                os.environ, {"CORS_ORIGINS": "https://portal.example.com/, https://meeting.example.com"}
+            ):
+                origins, _, creds = _resolve_cors_settings()
+                assert origins == ["https://portal.example.com", "https://meeting.example.com"]
+                assert creds is True
+
+    print("PASS signed media tickets (valid/Range/HEAD/expired/tampered/wrong-resource/locked/revoked), upload cap, and CORS policy")
+
+
 if __name__ == "__main__":
     tests = Path(__file__).resolve().parent
     project = tests.parents[1]
@@ -660,7 +842,7 @@ if __name__ == "__main__":
         shutil.copy2(__file__, runner)
         subprocess.run(
             [sys.executable, "-B", "-u", "-c",
-             "from run_backend_smoke import check_app, check_inclusive, check_locker_storage_policy, check_recording_consent, check_identity_security, check_wav_speech_fallback; "
-             "check_app(); check_locker_storage_policy(); check_recording_consent(); check_inclusive(); check_identity_security(); check_wav_speech_fallback()"],
+             "from run_backend_smoke import check_app, check_inclusive, check_locker_storage_policy, check_recording_consent, check_identity_security, check_wav_speech_fallback, check_media_tickets_and_production_hardening; "
+             "check_app(); check_locker_storage_policy(); check_recording_consent(); check_inclusive(); check_identity_security(); check_wav_speech_fallback(); check_media_tickets_and_production_hardening()"],
             cwd=backend, env={**os.environ, "GROQ_API_KEY": ""}, check=True, timeout=60,
         )
