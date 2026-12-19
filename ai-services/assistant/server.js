@@ -4,6 +4,7 @@
 import express from "express";
 import { assistantRequest, assistantFailure } from "./assistantRequest.js";
 import { createEmailService, formatEmailFailure } from "./emailService.js";
+import { createCorsOptionsDelegate, resolveCorsConfig } from "./corsConfig.js";
 import cors from "cors";
 import Groq from "groq-sdk";
 import nodemailer from "nodemailer";
@@ -196,18 +197,13 @@ async function buildMessages(message, systemOverride, language) {
 
 const app = express();
 
-// CORS: allow all origins for LAN deployment where clients connect via host IP
-const CORS_ORIGINS = process.env.CORS_ORIGINS || "*";
-app.use(
-  cors({
-    origin:
-      CORS_ORIGINS === "*"
-        ? true
-        : CORS_ORIGINS.split(",").map((o) => o.trim()),
-    credentials: true,
-  }),
+const corsConfig = resolveCorsConfig({ lanIp: LAN_IP });
+const corsMiddleware = cors(createCorsOptionsDelegate(corsConfig));
+app.use(corsMiddleware);
+app.options("*", corsMiddleware);
+console.log(
+  `[ai-backend] CORS allowed_origins=${JSON.stringify(corsConfig.allowedOrigins)} credentials=${corsConfig.credentials}`,
 );
-console.log(`[ai-backend] CORS origins: ${CORS_ORIGINS}`);
 
 app.use(express.json({ limit: "2mb" }));
 
