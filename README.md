@@ -126,6 +126,7 @@ Supports two-way communication between hearing and Deaf or hard-of-hearing parti
 | **Avatar Rendering** | OpenCV, Pillow, video/GIF clips |
 | **Email Invitations** | Brevo (SMTP / API via Nodemailer) |
 | **Real-Time Communication** | WebRTC, WebSockets, Liveblocks |
+| **Deployment** | Vercel (Portal, Meeting, Collaboration), Render (FastAPI Backend, AI Assistant), Convex |
 
 ---
 
@@ -330,6 +331,16 @@ npm run dev
 | **FastAPI Backend** | `http://localhost:8000` |
 | **Backend API Docs (Swagger)** | `http://localhost:8000/docs` |
 | **AI Assistant** | `http://localhost:3001` |
+
+### Production Deployment
+
+| Service | Platform | Service Name | Production URL |
+| --- | --- | --- | --- |
+| **Portal** | Vercel | `connectvee-portal` | `https://connectvee-portal.vercel.app` |
+| **Meeting** | Vercel | `connectvee-meeting` | `https://connectvee-meeting.vercel.app` |
+| **Collaboration** | Vercel | `connect-vee` | `https://connect-vee.vercel.app` |
+| **Main Backend** | Render | `connectvee-backend` | `https://connectvee-backend.onrender.com` |
+| **AI Assistant** | Render | `connectvee-ai-assistant` | `https://connectvee-ai-assistant.onrender.com` |
 
 ### Useful Workspace Scripts
 

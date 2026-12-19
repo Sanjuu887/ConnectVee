@@ -500,6 +500,9 @@ export default function MeetingDetailPage() {
     URL.revokeObjectURL(url);
   };
 
+  const isDark = theme === "dark";
+  const dashboardUrl = `${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`;
+
   if (loading) {
     return (
       <ConnectVeeLoader
@@ -634,6 +637,14 @@ export default function MeetingDetailPage() {
           className="max-w-md w-full rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] p-8 text-center space-y-4"
           style={{ boxShadow: "var(--cv-shadow)" }}
         >
+          <a
+            href={dashboardUrl}
+            title="Go to ConnectVee Dashboard"
+            aria-label="Go to ConnectVee Dashboard"
+            className="inline-flex items-center mx-auto bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] rounded-full px-3 py-1.5 transition-colors"
+          >
+            <ConnectVeeEmblem darkSurface={isDark} size={20} />
+          </a>
           <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]">
             <Lock size={22} />
           </div>
@@ -726,12 +737,22 @@ export default function MeetingDetailPage() {
         className="min-h-screen w-full bg-[var(--cv-bg)] px-4 py-6 sm:px-6 md:px-10 md:py-8 font-[Inter] text-[var(--cv-text)]"
       >
         <div className="max-w-5xl mx-auto space-y-6">
-          <button
-            onClick={() => navigate("/locker")}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] rounded-full text-xs font-semibold text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] transition-all cursor-pointer"
-          >
-            <ArrowLeft size={14} /> Back to Locker
-          </button>
+          <div className="flex items-center justify-between gap-3">
+            <button
+              onClick={() => navigate("/locker")}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] rounded-full text-xs font-semibold text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] transition-all cursor-pointer"
+            >
+              <ArrowLeft size={14} /> Back to Locker
+            </button>
+            <a
+              href={dashboardUrl}
+              title="Go to ConnectVee Dashboard"
+              aria-label="Go to ConnectVee Dashboard"
+              className="inline-flex items-center bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] rounded-full px-3 py-1.5 transition-colors"
+            >
+              <ConnectVeeEmblem darkSurface={isDark} size={20} />
+            </a>
+          </div>
           <div
             className="bg-[var(--cv-surface)] border border-red-500/25 text-red-500 p-8 rounded-[24px] text-center text-sm"
             style={{ boxShadow: "var(--cv-shadow)" }}
@@ -762,8 +783,6 @@ export default function MeetingDetailPage() {
       minute: "2-digit",
     });
   };
-
-  const isDark = theme === "dark";
 
   return (
     <div
@@ -849,7 +868,7 @@ export default function MeetingDetailPage() {
               {isDark ? <Sun size={15} style={{ color: "var(--cv-accent)" }} /> : <Moon size={15} />}
             </button>
             <a
-              href={`${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`}
+              href={dashboardUrl}
               title="Go to ConnectVee Dashboard"
               aria-label="Go to ConnectVee Dashboard"
               className="hidden sm:flex items-center bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] rounded-full px-3 py-1.5 transition-colors"

@@ -206,6 +206,13 @@ const Dashboard = () => {
   const [showLockerUnlockPw, setShowLockerUnlockPw] = useState(false);
   const [lockerUnlockError, setLockerUnlockError] = useState("");
   const [showSetLockerPwModal, setShowSetLockerPwModal] = useState(false);
+  const [setLockerPwMode, setSetLockerPwMode] = useState("lock"); // "lock" | "open"
+  const [checkingOpenLocker, setCheckingOpenLocker] = useState(false);
+  const [showOpenLockerPwModal, setShowOpenLockerPwModal] = useState(false);
+  const [openLockerPw, setOpenLockerPw] = useState("");
+  const [showOpenLockerPw, setShowOpenLockerPw] = useState(false);
+  const [openLockerError, setOpenLockerError] = useState("");
+  const [verifyingOpenLocker, setVerifyingOpenLocker] = useState(false);
   const [firstLockPw, setFirstLockPw] = useState("");
   const [firstLockConfirmPw, setFirstLockConfirmPw] = useState("");
   const [showFirstLockPw, setShowFirstLockPw] = useState(false);
@@ -480,6 +487,7 @@ const Dashboard = () => {
   const handleLockLocker = async () => {
     if (!currentUser) return;
     if (!lockerHasPassword) {
+      setSetLockerPwMode("lock");
       setFirstLockPw("");
       setFirstLockConfirmPw("");
       setShowFirstLockPw(false);
@@ -491,6 +499,95 @@ const Dashboard = () => {
       await performDashboardLock();
     } catch (err) {
       setRecentError(err?.message || "Could not lock Smart Locker.");
+    }
+  };
+
+  const handleOpenLocker = async () => {
+    if (!currentUser || checkingOpenLocker) return;
+    setRecentError("");
+    setCheckingOpenLocker(true);
+    try {
+      const statusRes = await fetchWithAuth(buildBackendUrl("/locker/status"));
+      if (!(statusRes.headers.get("content-type") || "").includes("application/json")) {
+        throw new Error(
+          "Meeting backend returned an unexpected response. Verify VITE_BACKEND_URL points to the FastAPI backend.",
+        );
+      }
+      const statusData = await statusRes.json().catch(() => ({}));
+      if (!statusRes.ok) {
+        throw new Error(statusData.detail || `Unable to check Smart Locker status (${statusRes.status})`);
+      }
+      const hasPassword = Boolean(statusData.has_password);
+      setLockerHasPassword(hasPassword);
+      setLockerLocked(Boolean(statusData.locked));
+      if (!hasPassword) {
+        setSetLockerPwMode("open");
+        setFirstLockPw("");
+        setFirstLockConfirmPw("");
+        setShowFirstLockPw(false);
+        setFirstLockError("");
+        setShowSetLockerPwModal(true);
+        return;
+      }
+      setOpenLockerPw("");
+      setShowOpenLockerPw(false);
+      setOpenLockerError("");
+      setShowOpenLockerPwModal(true);
+    } catch (err) {
+      setRecentError(
+        formatServiceError(
+          err,
+          "Unable to open Smart Locker.",
+          "Could not verify Smart Locker password state. Please try again.",
+        ),
+      );
+    } finally {
+      setCheckingOpenLocker(false);
+    }
+  };
+
+  const handleVerifyOpenLocker = async (e) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setOpenLockerError("");
+    if (!openLockerPw) {
+      setOpenLockerError("Enter your Smart Locker password to open Locker.");
+      return;
+    }
+    setVerifyingOpenLocker(true);
+    try {
+      const token = await getValidIdToken(currentUser, true);
+      if (!token) {
+        await handleExpiredSession();
+        return;
+      }
+      const res = await fetch(buildBackendUrl("/locker/unlock"), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ password: openLockerPw }),
+      });
+      if (res.status === 401) {
+        await handleExpiredSession();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOpenLockerError(data.detail || "Incorrect Smart Locker password. Please try again.");
+        return;
+      }
+      setOpenLockerPw("");
+      setOpenLockerError("");
+      setLockerLocked(false);
+      setLockerHasPassword(true);
+      setShowOpenLockerPwModal(false);
+      await openMeetingApp(`${MEETING_APP_URL}/locker`);
+    } catch (err) {
+      setOpenLockerError(err?.message || "Incorrect Smart Locker password. Please try again.");
+    } finally {
+      setVerifyingOpenLocker(false);
     }
   };
 
@@ -515,10 +612,40 @@ const Dashboard = () => {
     }
     setSavingFirstLock(true);
     try {
+      if (setLockerPwMode === "open") {
+        const res = await fetchWithAuth(buildBackendUrl("/locker/password"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ new_password: firstLockPw }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Could not set Smart Locker password.");
+        if (data.locked) {
+          const unlockRes = await fetchWithAuth(buildBackendUrl("/locker/unlock"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password: firstLockPw }),
+          });
+          const unlockData = await unlockRes.json().catch(() => ({}));
+          if (!unlockRes.ok) throw new Error(unlockData.detail || "Could not unlock Smart Locker.");
+        }
+        setLockerHasPassword(true);
+        setLockerLocked(false);
+        setFirstLockPw("");
+        setFirstLockConfirmPw("");
+        setShowSetLockerPwModal(false);
+        await openMeetingApp(`${MEETING_APP_URL}/locker`);
+        return;
+      }
       await performDashboardLock(firstLockPw);
       setShowSetLockerPwModal(false);
     } catch (err) {
-      setFirstLockError(err?.message || "Could not set password and lock.");
+      setFirstLockError(
+        err?.message ||
+          (setLockerPwMode === "open"
+            ? "Could not set Smart Locker password."
+            : "Could not set password and lock."),
+      );
     } finally {
       setSavingFirstLock(false);
     }
@@ -2031,10 +2158,11 @@ const Dashboard = () => {
                     )}
                     <button
                       type="button"
-                      onClick={() => openMeetingApp(`${MEETING_APP_URL}/locker`)}
-                      className="h-8 px-3 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors inline-flex items-center"
+                      onClick={handleOpenLocker}
+                      disabled={checkingOpenLocker}
+                      className="h-8 px-3 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors inline-flex items-center disabled:opacity-60"
                     >
-                      Open Locker
+                      {checkingOpenLocker ? "Checking..." : "Open Locker"}
                     </button>
                   </div>
                 </div>
@@ -3189,7 +3317,9 @@ const Dashboard = () => {
             <div>
               <h2 className="cv-dash-display text-lg font-medium">Set Smart Locker Password</h2>
               <p className="text-xs text-[var(--dash-muted)] mt-0.5 leading-relaxed">
-                Create a password (at least 6 characters) before locking your recordings for the first time.
+                {setLockerPwMode === "open"
+                  ? "Create a password (at least 6 characters) to protect and open your Smart Meeting Locker."
+                  : "Create a password (at least 6 characters) before locking your recordings for the first time."}
               </p>
             </div>
           </div>
@@ -3257,7 +3387,100 @@ const Dashboard = () => {
                 disabled={savingFirstLock}
                 className="cv-dash-primary-btn px-4 py-2 text-xs"
               >
-                {savingFirstLock ? "Locking..." : "Set Password & Lock"}
+                {savingFirstLock
+                  ? setLockerPwMode === "open"
+                    ? "Opening..."
+                    : "Locking..."
+                  : setLockerPwMode === "open"
+                    ? "Set Password & Open Locker"
+                    : "Set Password & Lock"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Verify Smart Locker Password before Opening Locker */}
+      {showOpenLockerPwModal && (
+        <Modal
+          onClose={() => {
+            if (!verifyingOpenLocker) setShowOpenLockerPwModal(false);
+          }}
+          maxWidth="max-w-sm"
+        >
+          <div className="flex items-start gap-3 mb-3">
+            <div className="w-9 h-9 rounded-xl bg-[var(--dash-accent-soft)] text-[var(--dash-accent)] flex items-center justify-center shrink-0">
+              <LuLock className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="cv-dash-display text-lg font-medium">Open Smart Locker</h2>
+              <p className="text-xs text-[var(--dash-muted)] mt-0.5 leading-relaxed">
+                Enter your Smart Locker password to verify and open your Locker.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleVerifyOpenLocker} className="space-y-3">
+            <div>
+              <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                Smart Locker Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showOpenLockerPw ? "text" : "password"}
+                  value={openLockerPw}
+                  onChange={(e) => {
+                    setOpenLockerPw(e.target.value);
+                    if (openLockerError) setOpenLockerError("");
+                  }}
+                  placeholder="Enter Smart Locker password"
+                  autoFocus
+                  className="cv-dash-input pl-3 pr-9 py-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowOpenLockerPw((prev) => !prev)}
+                  aria-label={showOpenLockerPw ? "Hide password" : "Show password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer"
+                >
+                  {showOpenLockerPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            {openLockerError && (
+              <p role="alert" className="text-xs font-medium text-[var(--dash-danger)]">
+                {openLockerError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOpenLockerPwModal(false);
+                  openResetLockerModal();
+                }}
+                className="text-xs font-medium text-[var(--dash-accent)] hover:underline cursor-pointer"
+              >
+                Forgot Locker password?
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => !verifyingOpenLocker && setShowOpenLockerPwModal(false)}
+                className="px-4 py-2 rounded-full border border-[var(--dash-border)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={verifyingOpenLocker}
+                className="cv-dash-primary-btn px-4 py-2 text-xs"
+              >
+                {verifyingOpenLocker ? "Verifying..." : "Unlock & Open Locker"}
               </button>
             </div>
           </form>

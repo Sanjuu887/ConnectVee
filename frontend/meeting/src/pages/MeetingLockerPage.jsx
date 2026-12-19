@@ -604,9 +604,14 @@ export default function MeetingLockerPage() {
               {isDark ? <Sun size={15} style={{ color: "var(--cv-accent)" }} /> : <Moon size={15} />}
             </button>
 
-            <div className="hidden sm:flex items-center bg-[var(--cv-surface-muted)] border border-[var(--cv-border)] rounded-full px-3 py-1.5">
+            <a
+              href={dashboardUrl}
+              title="Go to ConnectVee Dashboard"
+              aria-label="Go to ConnectVee Dashboard"
+              className="hidden sm:flex items-center bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] rounded-full px-3 py-1.5 transition-colors"
+            >
               <ConnectVeeEmblem darkSurface={isDark} size={20} />
-            </div>
+            </a>
 
             <div ref={profileRef} className="relative">
               <button
