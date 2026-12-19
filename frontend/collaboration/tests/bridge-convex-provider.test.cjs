@@ -63,8 +63,10 @@ test("BridgeConvexProvider shares one live ConvexReactClient, never calls close(
     }
   }
 
+  const mockConvexAuth = { isLoading: true, isAuthenticated: false };
   const fakeConvexReact = {
     ConvexReactClient: FakeConvexReactClient,
+    useConvexAuth: () => mockConvexAuth,
     ConvexProviderWithAuth: function FakeConvexProviderWithAuth(props) {
       lastProviderProps = props;
       return props.children;
@@ -90,6 +92,7 @@ test("BridgeConvexProvider shares one live ConvexReactClient, never calls close(
     if (request === "react") return fakeReact;
     if (request === "react/jsx-runtime") {
       return {
+        Fragment: Symbol.for("react.fragment"),
         jsx: (type, props) => ({ type, props }),
         jsxs: (type, props) => ({ type, props }),
       };
@@ -153,6 +156,31 @@ test("BridgeConvexProvider shares one live ConvexReactClient, never calls close(
     assert.equal(p5.client, p1.client);
     assert.equal(p5.useAuth().isAuthenticated, true);
     assert.equal(await p5.useAuth().fetchAccessToken({ forceRefreshToken: false }), "jwt-4");
+
+    // 6. BridgeAuthGate blocks children until Convex confirms isAuthenticated === true
+    const gateEl = p5.children;
+    mockConvexAuth.isLoading = true;
+    mockConvexAuth.isAuthenticated = false;
+    hookSlots = [];
+    hookIdx = 0;
+    let rejectedCount = 0;
+    const loadingView = gateEl.type({ onAuthRejected: () => { rejectedCount += 1; }, children: "WORKSPACE" });
+    assert.notEqual(loadingView.props.children, "WORKSPACE");
+    assert.equal(rejectedCount, 0);
+
+    mockConvexAuth.isLoading = false;
+    mockConvexAuth.isAuthenticated = false;
+    hookSlots = [];
+    hookIdx = 0;
+    gateEl.type({ onAuthRejected: () => { rejectedCount += 1; }, children: "WORKSPACE" });
+    assert.equal(rejectedCount, 1);
+
+    mockConvexAuth.isLoading = false;
+    mockConvexAuth.isAuthenticated = true;
+    hookSlots = [];
+    hookIdx = 0;
+    const readyView = gateEl.type({ onAuthRejected: () => { rejectedCount += 1; }, children: "WORKSPACE" });
+    assert.equal(readyView.props.children, "WORKSPACE");
   } finally {
     if (savedUrl === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
     else process.env.NEXT_PUBLIC_CONVEX_URL = savedUrl;

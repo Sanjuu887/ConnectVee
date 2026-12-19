@@ -16,6 +16,7 @@ const {
   resolveIsPopupAuth,
   chooseAdmissionStrategy,
   shouldReloadOnPopupAuthSync,
+  isEmbeddedTicketSession,
 } = require("../src/app/meetings/collaborate/auth-flow.ts");
 
 test("iframe never enters popup auth mode even with stale pending popup marker", () => {
@@ -132,4 +133,59 @@ test("popup auth sync never reloads an iframe that already has active ticket or 
   assert.equal(shouldReloadOnPopupAuthSync({ isInIframe: true, hasActiveAuth: true }), false);
   assert.equal(shouldReloadOnPopupAuthSync({ isInIframe: false, hasActiveAuth: false }), false);
   assert.equal(shouldReloadOnPopupAuthSync({ isInIframe: true, hasActiveAuth: false }), true);
+});
+
+test("isEmbeddedTicketSession bypasses ClerkProvider only inside iframe with valid room ticket", () => {
+  const room = "0123456789abcdef";
+  // Iframe with hash ticket -> bypass Clerk SDK (prevents accounts.dev redirect loop)
+  assert.equal(
+    isEmbeddedTicketSession({
+      pathname: "/meetings/collaborate",
+      isInIframe: true,
+      search: `?roomId=${room}&theme=dark`,
+      hash: "#ticket=signed-ticket",
+    }),
+    true,
+  );
+  // Iframe after hash was stripped, ticket preserved in sessionStorage -> still bypass Clerk
+  assert.equal(
+    isEmbeddedTicketSession({
+      pathname: "/meetings/collaborate",
+      isInIframe: true,
+      search: `?roomId=${room}&theme=dark`,
+      hash: "",
+      storedTicket: "signed-ticket",
+    }),
+    true,
+  );
+  // Standalone tab with ticket -> keep ClerkProvider
+  assert.equal(
+    isEmbeddedTicketSession({
+      pathname: "/meetings/collaborate",
+      isInIframe: false,
+      search: `?roomId=${room}&theme=dark`,
+      hash: "#ticket=signed-ticket",
+    }),
+    false,
+  );
+  // Iframe without ticket -> keep ClerkProvider
+  assert.equal(
+    isEmbeddedTicketSession({
+      pathname: "/meetings/collaborate",
+      isInIframe: true,
+      search: `?roomId=${room}&theme=dark`,
+      hash: "",
+    }),
+    false,
+  );
+  // Other routes -> keep ClerkProvider
+  assert.equal(
+    isEmbeddedTicketSession({
+      pathname: "/documents/123",
+      isInIframe: true,
+      search: `?roomId=${room}`,
+      hash: "#ticket=signed-ticket",
+    }),
+    false,
+  );
 });

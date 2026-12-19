@@ -65,7 +65,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useQuery, useMutation } from "convex/react";
+import { useConvexAuth, useQuery, useMutation } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { Id } from "../../../../convex/_generated/dataModel";
 
@@ -162,46 +162,48 @@ export function CollaborationRoom({
   // User ID and name - from props (anonymous) or generate for demo
   const [currentUserId] = useState(() => oderId ?? `user-${Date.now()}`);
   const [currentUserName] = useState(userName ?? "You");
+  const { isAuthenticated: isConvexAuthenticated } = useConvexAuth();
+  const canQueryRoom = Boolean(meetingId && isConvexAuthenticated);
 
-  // Convex queries for real-time data
+  // Convex queries for real-time data (gated on verified Convex auth)
   const convexParticipants = useQuery(
     api.meetings.getParticipants,
-    meetingId ? { meetingId } : "skip",
+    canQueryRoom ? { meetingId: meetingId! } : "skip",
   );
   const userRole = useQuery(
     api.meetings.getUserRole,
-    meetingId ? { meetingId, userId: oderId } : "skip",
+    canQueryRoom ? { meetingId: meetingId!, userId: oderId } : "skip",
   );
 
   // Real-time file sharing queries
   const activeSharedFile = useQuery(
     api.meetingFiles.getActiveFile,
-    meetingId ? { meetingId } : "skip",
+    canQueryRoom ? { meetingId: meetingId! } : "skip",
   );
   const roomFiles = useQuery(
     api.meetingFiles.listRoomFiles,
-    meetingId ? { meetingId } : "skip",
+    canQueryRoom ? { meetingId: meetingId! } : "skip",
   );
   const selectActiveFileMutation = useMutation(
     api.meetingFiles.selectActiveFile,
   );
 
-  // File access queries (only when there's an active file)
+  // File access queries (only when authenticated and there's an active file)
   const fileAccessStatus = useQuery(
     api.meetingFiles.getUserAccessStatus,
-    activeSharedFile
+    canQueryRoom && activeSharedFile
       ? { fileId: activeSharedFile._id, oderId: oderId }
       : "skip",
   );
   const filePendingRequests = useQuery(
     api.meetingFiles.getPendingRequests,
-    activeSharedFile
+    canQueryRoom && activeSharedFile
       ? { fileId: activeSharedFile._id, uploaderId: oderId }
       : "skip",
   );
   const fileAccessListQuery = useQuery(
     api.meetingFiles.getFileAccessList,
-    activeSharedFile
+    canQueryRoom && activeSharedFile
       ? { fileId: activeSharedFile._id, uploaderId: oderId }
       : "skip",
   );
@@ -209,7 +211,7 @@ export function CollaborationRoom({
   // Real-time cursor tracking
   const remoteCursors = useQuery(
     api.meetingFiles.getFileCursors,
-    activeSharedFile
+    canQueryRoom && activeSharedFile
       ? { fileId: activeSharedFile._id, currentUserId: currentUserId }
       : "skip",
   );
@@ -217,7 +219,7 @@ export function CollaborationRoom({
   // Whiteboard sync
   const whiteboardData = useQuery(
     api.meetingFiles.getWhiteboard,
-    meetingId ? { meetingId } : "skip",
+    canQueryRoom ? { meetingId: meetingId! } : "skip",
   );
   const updateWhiteboardMutation = useMutation(
     api.meetingFiles.updateWhiteboard,
@@ -258,17 +260,17 @@ export function CollaborationRoom({
   const sendChatMessageMutation = useMutation(api.meetingFiles.sendChatMessage);
   const convexChatMessages = useQuery(
     api.meetingFiles.getChatMessages,
-    meetingId ? { meetingId } : "skip",
+    canQueryRoom ? { meetingId: meetingId! } : "skip",
   );
 
   // Legacy access request queries (keep for demo mode)
   const pendingRequests = useQuery(
     api.accessRequests.getPendingRequests,
-    meetingId ? { meetingId, hostId: oderId } : "skip",
+    canQueryRoom ? { meetingId: meetingId!, hostId: oderId } : "skip",
   );
   const userRequestStatus = useQuery(
     api.accessRequests.getUserRequestStatus,
-    meetingId ? { meetingId, oderId: oderId } : "skip",
+    canQueryRoom ? { meetingId: meetingId!, oderId: oderId } : "skip",
   );
 
   // Convex mutations

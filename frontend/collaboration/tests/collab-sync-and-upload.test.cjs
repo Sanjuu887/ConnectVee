@@ -12,6 +12,7 @@ require.extensions[".ts"] = (mod, filename) =>
   );
 
 const files = require("../convex/meetingFiles.ts");
+const meetings = require("../convex/meetings.ts");
 
 function makeFixture() {
   const now = Date.now();
@@ -215,4 +216,42 @@ test("whiteboard syncs bidirectionally for editors, hydrates new joiners, reject
     }),
     /too large/,
   );
+});
+
+test("host and guest room-scoped bridge identities can query getParticipants/getUserRole and sync document edits", async () => {
+  const { tables, ctx, roomA, roomB } = makeFixture();
+  const anonCtx = { db: ctx("hostA", roomA).db, auth: { getUserIdentity: async () => null } };
+
+  // Anonymous call to meetings:getParticipants must still reject
+  await assert.rejects(meetings.getParticipants._handler(anonCtx, { meetingId: "mA" }), /Authentication required/);
+
+  // Both host and guest succeed with valid room-scoped bridge identities
+  const hostView = await meetings.getParticipants._handler(ctx("hostA", roomA), { meetingId: "mA" });
+  const guestView = await meetings.getParticipants._handler(ctx("guestA", roomA), { meetingId: "mA" });
+  assert.equal(hostView.length, 2);
+  assert.equal(guestView.length, 2);
+  assert.equal(await meetings.getUserRole._handler(ctx("hostA", roomA), { meetingId: "mA" }), "host");
+  assert.equal(await meetings.getUserRole._handler(ctx("guestA", roomA), { meetingId: "mA" }), "viewer");
+
+  // Cross-room host cannot read Room A participants
+  await assert.rejects(meetings.getParticipants._handler(ctx("hostB", roomB), { meetingId: "mA" }), /Room access denied/);
+
+  // Host uploads DOCX -> Guest sees it -> Promote guest to editor -> Guest edits -> Host reads updated content
+  const doc = await files.shareFile._handler(ctx("hostA", roomA), {
+    meetingId: "mA",
+    fileName: "Spec.docx",
+    fileType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    fileSize: 120,
+    fileUrl: "content-based",
+    fileContent: "<p>v1</p>",
+  });
+  tables.meetingParticipants.find((p) => p.oderId === "guestA").role = "editor";
+  const pub = await files.updateFileContent._handler(ctx("guestA", roomA), {
+    fileId: doc.fileId,
+    fileContent: "<p>v2-from-guest</p>",
+    expectedLastEditedAt: doc.revision,
+  });
+  const activeForHost = await files.getActiveFile._handler(ctx("hostA", roomA), { meetingId: "mA" });
+  assert.equal(activeForHost.fileContent, "<p>v2-from-guest</p>");
+  assert.equal(activeForHost.lastEditedAt, pub.lastEditedAt);
 });

@@ -54,3 +54,25 @@ export function shouldReloadOnPopupAuthSync(input: {
 }): boolean {
   return Boolean(input.isInIframe && !input.hasActiveAuth);
 }
+
+/**
+ * Determine whether /meetings/collaborate is running inside an embedded Meeting
+ * iframe with a room-scoped ticket, so ClerkProvider does not load its JS SDK or
+ * trigger third-party cookie redirect loops on accounts.dev.
+ */
+export function isEmbeddedTicketSession(input: {
+  pathname: string;
+  isInIframe: boolean;
+  search: string;
+  hash: string;
+  storedTicket?: string;
+}): boolean {
+  if (!input.pathname.startsWith("/meetings/collaborate")) return false;
+  if (!input.isInIframe) return false;
+  const params = new URLSearchParams(input.search);
+  const roomId = params.get("roomId") || params.get("room") || params.get("session") || "";
+  if (!/^[a-f0-9]{16}$/.test(roomId)) return false;
+  const fragment = new URLSearchParams(input.hash.replace(/^#/, ""));
+  const hashTicket = fragment.get("ticket") || "";
+  return Boolean(hashTicket || input.storedTicket);
+}
