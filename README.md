@@ -4,6 +4,8 @@
 
 ConnectVee is an AI-powered, inclusive video conferencing platform that brings online meetings, sign-language communication, AI assistance, and real-time collaboration into one place. It helps Deaf, hard-of-hearing, and hearing participants communicate and collaborate naturally inside the same meeting room.
 
+**Live Demo:** [https://connectvee-portal.vercel.app/](https://connectvee-portal.vercel.app/)
+
 ---
 
 ## Table of Contents
@@ -104,7 +106,7 @@ Supports two-way communication between hearing and Deaf or hard-of-hearing parti
 - Stores consented meeting recordings and metadata in a personal authenticated archive.
 - Generates full transcripts and structured AI summaries.
 - Supports owner-controlled sharing and revocation by user UID.
-- Lets users lock and unlock their personal Locker and export notes in `.txt` and `.md` formats.
+- Lets users lock and unlock their personal Locker (with main-account re-authenticated password reset that preserves existing recordings) and export notes in `.txt` and `.md` formats.
 
 > **Additional Capabilities & Scope Note:** ConnectVee also includes live speaker-attributed captions, peer-to-peer WebRTC video conferencing, and meeting scheduling with Brevo email invitations. Real-time multilingual speech-to-speech translation is not currently implemented; the active release focuses on English sign-and-speech workflows and post-meeting text translation inside Smart Meeting Locker.
 
@@ -132,7 +134,7 @@ Supports two-way communication between hearing and Deaf or hard-of-hearing parti
 
 ## 7. System Architecture
 
-ConnectVee connects five coordinated local services across authentication, WebRTC signaling, AI processing, collaboration, and media storage. The diagram below illustrates the layered architecture and communication paths across the platform.
+ConnectVee connects five coordinated services (locally during development, and deployed across Vercel, Render, and Convex in production) for authentication, WebRTC signaling, AI processing, collaboration, and media storage. The diagram below illustrates the layered architecture and communication paths across the platform.
 
 ![ConnectVee System Architecture](docs/assets/connectvee-system-architecture.png)
 

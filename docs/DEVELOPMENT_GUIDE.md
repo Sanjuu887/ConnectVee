@@ -30,7 +30,7 @@ Copy each service's `.env.example` template into its local environment file (all
 | **AI Assistant** | `ai-services/assistant/.env` | `PORT`, `CORS_ORIGINS`, `GROQ_API_KEY`, `AI_MODEL`, optional `SERPAPI_KEY`, `BREVO_API_KEY`, `BREVO_SMTP_KEY`, `BREVO_LOGIN`, `BREVO_FROM_EMAIL`, `CONNECTVEE_MEETING_BACKEND_URL` |
 | **Collaboration Workspace** | `frontend/collaboration/.env.local` | Clerk keys, `NEXT_PUBLIC_CONVEX_URL`, `LIVEBLOCKS_SECRET_KEY`, `CONNECTVEE_COLLAB_BRIDGE_SECRET`, `CONNECTVEE_MEETING_BACKEND_URL`, optional LiveKit keys |
 
-> **Collaboration Font & Dependencies:** `frontend/collaboration` uses bundled local font `src/app/fonts/GeistVF.woff` (no runtime dependency on external Google Fonts). To restore locked Collaboration packages cleanly, run `npm --prefix frontend/collaboration ci --legacy-peer-deps`.
+> **Collaboration Font & Dependencies:** `frontend/collaboration` uses bundled local font `src/app/fonts/GeistVF.woff` (no runtime dependency on external Google Fonts). To restore locked Collaboration packages cleanly, run `npm --prefix frontend/collaboration ci`.
 
 > **Convex Functions Sync:** After modifying files under `frontend/collaboration/convex/`, push changes to your dev deployment with `npx convex dev --once` (or `npx convex deploy` for production) from inside `frontend/collaboration`.
 
@@ -68,5 +68,5 @@ node tests/e2e/meeting_consent_browser.mjs --isolated-services --software-encode
 - **Hardware Frame Loss in Canvas Recording:** Chromium hardware video encoders can drop captured frames on Windows during canvas capture. Pass `--software-encode` to E2E capture scripts or launch Chrome using `powershell -File scripts/recording-browser.ps1` (`--disable-accelerated-video-encode --disable-gpu`).
 - **Port Conflicts (`3000`, `3001`, `5173`, `5174`, `8000`):** Run `node scripts/kill-ports.js` before launching `npm run dev`.
 - **Vite Proxy Target Overrides:** Export `CONNECTVEE_MEETING_HTTP_TARGET`, `CONNECTVEE_MEETING_WS_TARGET`, and `CONNECTVEE_AI_HTTP_TARGET` before starting `frontend/meeting` when testing against non-default backend ports.
-- **Local HTTP Smart Locker Cookies:** Set `LOCKER_SECURE_COOKIE=0` in `backend/.env` for local `http://localhost` development where browsers reject `Secure` cookies; keep `LOCKER_SECURE_COOKIE=1` behind HTTPS in production.
+- **Local HTTP Smart Locker Cookies:** Smart Locker playback uses signed `?ticket=...` URLs; `LOCKER_SECURE_COOKIE` only applies to clearing legacy cookies (`LOCKER_SECURE_COOKIE=0` for HTTP localhost if needed, `1` in production).
 - **Camera & Microphone Access:** Browsers require `localhost` or HTTPS (`@vitejs/plugin-basic-ssl`) for `getUserMedia` camera and microphone permissions.

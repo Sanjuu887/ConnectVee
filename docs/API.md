@@ -55,11 +55,12 @@ FastAPI publishes interactive OpenAPI schemas at `http://localhost:8000/docs`. I
 | `GET /meeting/{meeting_id}/shares` | Owner Bearer | List recipient UIDs with view access |
 | `POST /meeting/{meeting_id}/shares` | Owner Bearer | Grant read-only Locker access to a recipient Firebase UID |
 | `DELETE /meeting/{meeting_id}/shares` | Owner Bearer | Revoke a recipient UID's Locker access |
-| `POST /locker/media-session` | Firebase Bearer | Issue HTTP-only scoped media cookie for video streaming |
-| `DELETE /locker/media-session` | Authenticated | Clear Locker media cookie |
-| `GET /video/{filename}` (`GET` / `HEAD`) | Media cookie / Bearer | Stream saved `.mp4`/`.webm` recordings with HTTP byte-range (`206`) support |
+| `POST /locker/media-session` | Firebase Bearer | Issue a short-lived signed playback ticket (`?ticket=...`) bound to the user and recording |
+| `DELETE /locker/media-session` | Authenticated | Lock the user's Locker session and clear any legacy media cookie |
+| `GET /video/{filename}` (`GET` / `HEAD`) | Playback ticket / Bearer | Stream saved `.mp4`/`.webm` recordings with HTTP byte-range (`206`) support |
 | `GET /locker/status` | Firebase Bearer | Check Locker lock status and password setup |
 | `POST /locker/password` | Firebase Bearer | Set or update personal Locker lock password |
+| `POST /locker/password/reset` | Fresh Firebase Bearer | Reset Locker password after main-account re-authentication (`auth_time` ≤ 5 min) without deleting existing recordings |
 | `POST /locker/lock` | Firebase Bearer | Lock personal Smart Meeting Locker |
 | `POST /locker/unlock` | Firebase Bearer | Unlock personal Smart Meeting Locker |
 | `POST /summarize/{meeting_id}` | Owner Bearer | Regenerate structured AI summary via Groq LLM |

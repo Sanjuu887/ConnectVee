@@ -51,13 +51,13 @@ See [docs/INCLUSIVE_MODE.md](INCLUSIVE_MODE.md) for the full technical pipeline.
 
 - Launches a room-isolated Next.js workspace (`:3000`) featuring shared rich-text documents (TipTap), presentations, whiteboards, and file uploads (`meetingFiles.ts`).
 - **Automatic Invitations & Sync**: When the host opens collaboration, all connected room members—and late joiners—receive an automatic in-meeting invitation with **Accept** and **Decline** actions.
-- **Permission Model**: Accepting grants **View Only** access by default; participants can submit edit requests, hosts manage active viewers/editors and revoke access immediately (`collab_invites.py` + Convex guards), and documents remain strictly scoped per meeting room.
+- **Permission Model**: Accepting grants **View Only** access by default; participants can submit edit requests, hosts manage active viewers/editors and revoke access immediately (`collab_invites.py` + Convex guards), and documents remain strictly scoped per meeting room. Embedded ticket sessions automatically refresh JWTs and recover from transient disconnects without losing workspace state (`bridge-recovery.ts`).
 
 ---
 
 ## 5. ReLive – Meeting Rewind
 
-- Uses browser-local `MediaRecorder` over canvas video and mixed room audio (`useCanvasCapture.js`) alongside a rolling rewind timeline buffer (`rewindBuffer.js`).
+- Uses browser-local `MediaRecorder` over a `1280×720` (`16:9`) aspect-ratio-preserving canvas (`useCanvasCapture.js`, `containFit` for single participant, multi-participant grids, and screen sharing) and mixed room audio alongside a rolling rewind timeline buffer (`rewindBuffer.js`).
 - Individuals can seek backward, pause, adjust playback speed, and return to live independently without disturbing other participants.
 - Protected by a server-enforced mutual recording consent state machine (`backend/services/recording_consent.py`): joining, leaving, or declining consent clears buffered capture and revokes the host's save grant.
 
@@ -65,10 +65,10 @@ See [docs/INCLUSIVE_MODE.md](INCLUSIVE_MODE.md) for the full technical pipeline.
 
 ## 6. Smart Meeting Locker
 
-- Authenticated archive for consented recordings stored in SQLite (`backend/meetings.db`) and local media storage (`backend/uploads/`).
+- Authenticated archive for consented recordings stored against each user's Firebase UID in SQLite (`backend/meetings.db`) and local media storage (`backend/uploads/`).
 - **Transcription & Summaries**: Uses Groq Whisper (`whisper-large-v3-turbo`) to transcribe saved recordings and Groq LLM (`openai/gpt-oss-120b`) to build structured summaries (with owner-triggered summary regeneration via `POST /summarize/{meeting_id}`).
-- **Playback, Search & Export**: Streams recordings using HTTP-only media cookies with byte-range (`206`) seeking, search/filter controls (`All`, `My Recordings`, `Shared`), recent attended history, post-meeting translation (`POST /translate`), and `.txt` / `.md` exports.
-- **Access & Lock Controls**: Owners can grant/revoke read-only access by recipient Firebase UID and lock or unlock their personal Locker using a Locker password (`POST /locker/lock`, `/locker/unlock`).
+- **Playback, Search & Export**: Streams recordings using short-lived signed playback tickets (`?ticket=...` from `POST /locker/media-session`) with byte-range (`206`) seeking, search/filter controls (`All`, `My Recordings`, `Shared`), recent attended history, post-meeting translation (`POST /translate`), and `.txt` / `.md` exports.
+- **Access & Lock Controls**: Owners can grant/revoke read-only access by recipient Firebase UID, lock/unlock their personal Locker (`POST /locker/lock`, `/locker/unlock`), enter through the Portal **Open Locker** password gate, and reset a forgotten Locker password via fresh main-account re-authentication (`POST /locker/password/reset`) while preserving existing recordings.
 
 ---
 

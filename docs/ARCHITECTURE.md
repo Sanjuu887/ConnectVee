@@ -1,6 +1,6 @@
 # System Architecture
 
-ConnectVee coordinates five local services to deliver authentication, WebRTC video meetings, two-way Inclusive Mode communication, live collaboration, AI assistance, and Smart Meeting Locker persistence.
+ConnectVee coordinates five services to deliver authentication, WebRTC video meetings, two-way Inclusive Mode communication, live collaboration, AI assistance, and Smart Meeting Locker persistence. In production, the Portal, Meeting, and Collaboration apps run on **Vercel**, the FastAPI Backend and AI Assistant run on **Render**, and Collaboration state runs on **Convex**.
 
 ![ConnectVee System Architecture](assets/connectvee-system-architecture.png)
 
@@ -27,14 +27,14 @@ ConnectVee coordinates five local services to deliver authentication, WebRTC vid
    - Hosts create authenticated rooms (`POST /create-room`) and access Smart Locker endpoints with a Firebase Bearer ID token, verified cryptographically on FastAPI via Google X.509 RS256 certificates (or `firebase-admin` revocation checks when configured).
 2. **Moderated Lobby & Signed Tickets**:
    - Guests request room admission via `/lobby/:roomId` (`POST /room/{room_id}/request-join`) and receive an opaque `X-Meeting-Guest` credential scoped to that room.
-   - Approved participants exchange their credential for short-lived, one-use HMAC-signed tickets from `/room/{room_id}/signaling-ticket` (WebSocket `/ws`) and `/room/{room_id}/collaboration-ticket` (Collaboration admission).
+   - Approved participants exchange their credential for short-lived, one-use HMAC-signed tickets from `/room/{room_id}/signaling-ticket` (WebSocket `/ws`) and `/room/{room_id}/collaboration-ticket` (Collaboration admission). Embedded Collaboration sessions retain a stable Convex client, refresh admission JWTs before expiry, and retry transient disconnects (`bridge-convex-provider.tsx`, `bridge-recovery.ts`).
 3. **Server-Attributed WebSocket Signaling**:
    - All WebRTC signaling, live chat, speech messages, `inclusive-sign-caption` messages, emoji reactions, collaboration invites, and `host-mute-all` commands pass through `WS /ws` in `backend/routes/rooms.py`, where the backend enforces room membership, host privileges, and canonical sender names.
 4. **Recording Consent & One-Use Save Grants**:
    - Mutual recording consent runs server-side per room. Any participant leaving, joining late, or withdrawing consent immediately invalidates the active grant and clears local rewind buffers.
    - Uploading a finalized recording (`POST /save-meeting`) requires both verified host Firebase ownership and a one-use server `recording_grant`.
 5. **Smart Locker Privacy & Storage**:
-   - Saved recordings reside in `backend/uploads/` with metadata, transcripts, and summaries in SQLite (`backend/meetings.db`).
-   - Media playback uses short-lived HTTP-only cookies scoped to `/video/` (`/locker/media-session`) with owner-only UID share/revoke controls and personal Locker password lock/unlock.
+   - Saved recordings reside in `backend/uploads/` with account-scoped metadata, transcripts, summaries, and attendance records in SQLite (`backend/meetings.db`).
+   - Media playback uses short-lived signed playback tickets (`?ticket=...` from `/locker/media-session`) bound to the authenticated user and recording, alongside owner-only UID share/revoke controls, personal Locker password lock/unlock, and re-authenticated password reset (`POST /locker/password/reset`).
 6. **Repository Layout Note**:
    - All documentation paths are relative to the repository root. Historical standalone prototypes and local backup folders (including `.cleanup-checkpoint/` and `ConnectVee_Integrated/`) have been removed after completing integration into `backend/` and `frontend/`.

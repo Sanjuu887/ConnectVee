@@ -66,7 +66,7 @@ Automated smoke and E2E suites validate core application boundaries locally, whi
 ### C. Smart Meeting Locker & Security Boundaries
 
 - **Owner & Recipient Isolation**: Verified that unauthenticated requests and non-owner/unshared UID requests receive HTTP `401` or `404` on metadata, byte-range `206` `/video/{filename}` streaming, summary regeneration, and share management routes.
-- **HTTP-Only Media Cookies**: Verified short-lived `/locker/media-session` cookies allow native HTML5 `<video>` seeking without exposing Firebase bearer tokens in URLs (`LOCKER_SECURE_COOKIE=0` supported for HTTP localhost development).
+- **Signed Playback Tickets**: Verified short-lived tickets from `/locker/media-session` (`?ticket=...` on `/video/{filename}`) authorize native HTML5 `<video>` byte-range seeking without exposing Firebase bearer tokens in URLs or relying on fragile cross-origin cookies.
 
 ### D. Live Provider Connectivity Milestones
 
