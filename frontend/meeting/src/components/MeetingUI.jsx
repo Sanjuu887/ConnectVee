@@ -776,6 +776,14 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     const poll = async () => {
       try {
         const res = await roomFetch(roomId, "pending");
+        if (res.status === 404) {
+          if (joinRequestPollRef.current) {
+            clearInterval(joinRequestPollRef.current);
+            joinRequestPollRef.current = null;
+          }
+          return;
+        }
+        if (!res.ok) return;
         const data = await res.json();
         if (Array.isArray(data.requests)) {
           setJoinRequests(data.requests);
