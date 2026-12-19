@@ -113,6 +113,8 @@ interface StickyNote {
   y: number;
   text: string;
   color: string;
+  isEditingName?: string;
+  isEditingId?: string;
 }
 
 interface TextBox {
@@ -120,6 +122,8 @@ interface TextBox {
   x: number;
   y: number;
   text: string;
+  isEditingName?: string;
+  isEditingId?: string;
 }
 
 interface AccessRequest {
@@ -423,6 +427,15 @@ export function CollaborationRoom({
 
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
   const [textBoxes, setTextBoxes] = useState<TextBox[]>([]);
+  const stickyNotesRef = useRef<StickyNote[]>(stickyNotes);
+  const textBoxesRef = useRef<TextBox[]>(textBoxes);
+  stickyNotesRef.current = stickyNotes;
+  textBoxesRef.current = textBoxes;
+  const whiteboardDataRef = useRef<typeof whiteboardData>(whiteboardData);
+  whiteboardDataRef.current = whiteboardData;
+  const hasHydratedWhiteboardRef = useRef(false);
+  const whiteboardLoadSeqRef = useRef(0);
+  const lastWhiteboardSyncErrorAtRef = useRef(0);
   const [editingStickyId, setEditingStickyId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
 
@@ -436,23 +449,29 @@ export function CollaborationRoom({
   const [historyIndex, setHistoryIndex] = useState(-1);
 
   // Helper to commit actions to undo history stack
-  const saveStateToHistory = useCallback(() => {
+  const saveStateToHistory = useCallback((override?: {
+    canvasData?: string | null;
+    stickyNotes?: StickyNote[];
+    textBoxes?: TextBox[];
+  }) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const canvasData = canvas.toDataURL("image/jpeg", 0.4);
+    if (!canvas && !override?.canvasData) return;
+    const canvasData = override?.canvasData ?? canvas!.toDataURL("image/jpeg", 0.5);
+    const notesSnapshot = override?.stickyNotes ?? stickyNotesRef.current;
+    const boxesSnapshot = override?.textBoxes ?? textBoxesRef.current;
     const newState = {
       canvasData,
-      stickyNotes: JSON.parse(JSON.stringify(stickyNotes)),
-      textBoxes: JSON.parse(JSON.stringify(textBoxes)),
+      stickyNotes: JSON.parse(JSON.stringify(notesSnapshot)),
+      textBoxes: JSON.parse(JSON.stringify(boxesSnapshot)),
     };
     setHistory((prev) => {
-      const newHistory = prev.slice(0, historyIndex + 1);
-      newHistory.push(newState);
-      if (newHistory.length > 30) newHistory.shift(); // Max 30 steps
-      return newHistory;
+      const base = prev.slice(0, Math.min(historyIndex + 1, prev.length));
+      base.push(newState);
+      if (base.length > 30) base.shift(); // Max 30 steps
+      setHistoryIndex(base.length - 1);
+      return base;
     });
-    setHistoryIndex((prev) => Math.min(prev + 1, 30));
-  }, [stickyNotes, textBoxes, historyIndex]);
+  }, [historyIndex]);
 
   // Handle undo functionality natively
   const handleUndo = () => {
@@ -471,8 +490,18 @@ export function CollaborationRoom({
     }
   };
 
-  const restoreState = (state: any) => {
+  const restoreState = (state: {
+    canvasData: string | null;
+    stickyNotes: StickyNote[];
+    textBoxes: TextBox[];
+  } | undefined) => {
     if (!state) return;
+    const nextNotes = state.stickyNotes ?? [];
+    const nextBoxes = state.textBoxes ?? [];
+    setStickyNotes(nextNotes);
+    setTextBoxes(nextBoxes);
+    stickyNotesRef.current = nextNotes;
+    textBoxesRef.current = nextBoxes;
     const canvas = canvasRef.current;
     if (canvas && state.canvasData) {
       const ctx = canvas.getContext("2d");
@@ -481,14 +510,21 @@ export function CollaborationRoom({
         if (!ctx) return;
         ctx.fillStyle = "#f5f5f5";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
-        // Force remote sync to replicate undo
-        throttledSyncRef.current();
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        syncWhiteboard({
+          canvasData: state.canvasData!,
+          stickyNotes: nextNotes,
+          textBoxes: nextBoxes,
+        });
       };
       img.src = state.canvasData;
+    } else if (state.canvasData) {
+      syncWhiteboard({
+        canvasData: state.canvasData,
+        stickyNotes: nextNotes,
+        textBoxes: nextBoxes,
+      });
     }
-    setStickyNotes(state.stickyNotes);
-    setTextBoxes(state.textBoxes);
   };
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
@@ -679,49 +715,63 @@ export function CollaborationRoom({
     }
   }, [meetingId, activeSharedFile, currentUserId, isHost, applySharedFileContent, notifyMeetingHost]);
 
-  // Sync whiteboard from other users
-  const isLoadingWhiteboardRef = useRef(false);
+  // Draw a Convex whiteboard snapshot scaled to the local canvas dimensions.
+  const applyWhiteboardSnapshot = useCallback(
+    (snapshot: NonNullable<typeof whiteboardData>) => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+
+      if (snapshot.stickyNotes) {
+        try {
+          const notes = JSON.parse(snapshot.stickyNotes);
+          if (Array.isArray(notes)) {
+            setStickyNotes(notes);
+            stickyNotesRef.current = notes;
+          }
+        } catch {
+          // ignore malformed snapshot
+        }
+      }
+
+      if (snapshot.textBoxes) {
+        try {
+          const boxes = JSON.parse(snapshot.textBoxes);
+          if (Array.isArray(boxes)) {
+            setTextBoxes(boxes);
+            textBoxesRef.current = boxes;
+          }
+        } catch {
+          // ignore malformed snapshot
+        }
+      }
+
+      if (snapshot.canvasData && canvas && ctx) {
+        const seq = ++whiteboardLoadSeqRef.current;
+        const img = new Image();
+        img.onload = () => {
+          if (seq !== whiteboardLoadSeqRef.current) return;
+          ctx.fillStyle = "#f5f5f5";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        };
+        img.src = snapshot.canvasData;
+      }
+    },
+    [],
+  );
+
+  // Sync whiteboard from Convex: always hydrate the first snapshot (including after
+  // reload/reconnect/tab switch), then apply all updates from other participants.
   useEffect(() => {
-    if (!whiteboardData || !canvasRef.current || isLoadingWhiteboardRef.current)
+    if (!whiteboardData) return;
+    if (!hasHydratedWhiteboardRef.current) {
+      hasHydratedWhiteboardRef.current = true;
+      applyWhiteboardSnapshot(whiteboardData);
       return;
-
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    // Only sync if this update is from someone else
+    }
     if (whiteboardData.lastUpdatedBy === currentUserId) return;
-
-    // Load canvas image
-    if (whiteboardData.canvasData) {
-      isLoadingWhiteboardRef.current = true;
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 0, 0);
-        isLoadingWhiteboardRef.current = false;
-      };
-      img.onerror = () => {
-        isLoadingWhiteboardRef.current = false;
-      };
-      img.src = whiteboardData.canvasData;
-    }
-
-    // Load sticky notes
-    if (whiteboardData.stickyNotes) {
-      try {
-        const notes = JSON.parse(whiteboardData.stickyNotes);
-        setStickyNotes(notes);
-      } catch (e) {}
-    }
-
-    // Load text boxes
-    if (whiteboardData.textBoxes) {
-      try {
-        const boxes = JSON.parse(whiteboardData.textBoxes);
-        setTextBoxes(boxes);
-      } catch (e) {}
-    }
-  }, [whiteboardData, currentUserId]);
+    applyWhiteboardSnapshot(whiteboardData);
+  }, [whiteboardData, currentUserId, applyWhiteboardSnapshot]);
 
   useEffect(() => {
     const timer = setInterval(() => setDuration((prev) => prev + 1), 1000);
@@ -736,18 +786,36 @@ export function CollaborationRoom({
 
     const resizeCanvas = () => {
       const rect = canvas.parentElement?.getBoundingClientRect();
-      if (rect) {
-        canvas.width = rect.width;
-        canvas.height = rect.height;
-        ctx.fillStyle = "#f5f5f5";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (!rect || rect.width === 0 || rect.height === 0) return;
+      const previousData =
+        canvas.width > 0 && canvas.height > 0
+          ? canvas.toDataURL("image/jpeg", 0.5)
+          : null;
+      canvas.width = rect.width;
+      canvas.height = rect.height;
+      ctx.fillStyle = "#f5f5f5";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Re-hydrate shared Convex snapshot (or previous local pixels) so resize / tab switch never erases drawings.
+      const latest = whiteboardDataRef.current;
+      if (latest?.canvasData) {
+        hasHydratedWhiteboardRef.current = true;
+        applyWhiteboardSnapshot(latest);
+      } else if (previousData) {
+        const img = new Image();
+        img.onload = () => {
+          ctx.fillStyle = "#f5f5f5";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        };
+        img.src = previousData;
       }
     };
 
     resizeCanvas();
     window.addEventListener("resize", resizeCanvas);
     return () => window.removeEventListener("resize", resizeCanvas);
-  }, [activeTab]);
+  }, [activeTab, applyWhiteboardSnapshot]);
 
   const formatDuration = (seconds: number) => {
     const hrs = Math.floor(seconds / 3600);
@@ -780,23 +848,20 @@ export function CollaborationRoom({
       setIsDrawing(true);
       setLastPoint({ x, y });
     } else if (selectedTool === "text") {
-      const newText: TextBox = { id: `text-${Date.now()}`, x, y, text: "" };
-      setTextBoxes((prev) => [...prev, newText]);
+      const newText: TextBox = {
+        id: `text-${Date.now()}`,
+        x,
+        y,
+        text: "",
+        isEditingName: currentUserName,
+        isEditingId: currentUserId,
+      };
+      const nextBoxes = [...textBoxesRef.current, newText];
+      textBoxesRef.current = nextBoxes;
+      setTextBoxes(nextBoxes);
       setEditingTextId(newText.id);
       setSelectedTool("cursor");
-      // Flag editor on text box
-      setTextBoxes((prev) =>
-        prev.map((t) =>
-          t.id === newText.id
-            ? {
-                ...t,
-                isEditingName: currentUserName,
-                isEditingId: currentUserId,
-              }
-            : t,
-        ),
-      );
-      syncWhiteboard();
+      syncWhiteboard({ textBoxes: nextBoxes });
     } else if (selectedTool === "sticky") {
       const colors = ["#fef08a", "#fca5a5", "#86efac", "#7dd3fc", "#c4b5fd"];
       const newSticky: StickyNote = {
@@ -805,23 +870,15 @@ export function CollaborationRoom({
         y,
         text: "Click to edit",
         color: colors[Math.floor(Math.random() * colors.length)],
+        isEditingName: currentUserName,
+        isEditingId: currentUserId,
       };
-      setStickyNotes((prev) => [...prev, newSticky]);
+      const nextNotes = [...stickyNotesRef.current, newSticky];
+      stickyNotesRef.current = nextNotes;
+      setStickyNotes(nextNotes);
       setEditingStickyId(newSticky.id);
       setSelectedTool("cursor");
-      // Flag editor on sticky
-      setStickyNotes((prev) =>
-        prev.map((n) =>
-          n.id === newSticky.id
-            ? {
-                ...n,
-                isEditingName: currentUserName,
-                isEditingId: currentUserId,
-              }
-            : n,
-        ),
-      );
-      syncWhiteboard();
+      syncWhiteboard({ stickyNotes: nextNotes });
     }
   };
 
@@ -852,29 +909,39 @@ export function CollaborationRoom({
     throttledSyncRef.current();
   };
 
-  // Sync whiteboard to other users (uses JPEG for speed)
-  const syncWhiteboard = useCallback(() => {
-    if (!meetingId || !canvasRef.current || !canEdit) return;
+  // Sync whiteboard to other users (uses JPEG for speed & compact Convex payloads)
+  const syncWhiteboard = useCallback(
+    (override?: {
+      canvasData?: string;
+      stickyNotes?: StickyNote[];
+      textBoxes?: TextBox[];
+    }) => {
+      if (!meetingId || !canEdit) return;
+      const canvas = canvasRef.current;
+      const canvasData =
+        override?.canvasData ??
+        (canvas ? canvas.toDataURL("image/jpeg", 0.5) : "");
+      if (!canvasData) return;
 
-    const canvas = canvasRef.current;
-    // Use JPEG at 0.4 quality for much smaller payloads (~5-10x smaller than PNG)
-    const canvasData = canvas.toDataURL("image/jpeg", 0.4);
+      const notes = override?.stickyNotes ?? stickyNotesRef.current;
+      const boxes = override?.textBoxes ?? textBoxesRef.current;
 
-    updateWhiteboardMutation({
-      meetingId,
-      canvasData,
-      stickyNotes: JSON.stringify(stickyNotes),
-      textBoxes: JSON.stringify(textBoxes),
-      updaterId: currentUserId,
-    }).catch(() => {}); // Silent fail
-  }, [
-    meetingId,
-    canEdit,
-    stickyNotes,
-    textBoxes,
-    currentUserId,
-    updateWhiteboardMutation,
-  ]);
+      updateWhiteboardMutation({
+        meetingId,
+        canvasData,
+        stickyNotes: JSON.stringify(notes),
+        textBoxes: JSON.stringify(boxes),
+        updaterId: currentUserId,
+      }).catch((err: any) => {
+        const now = Date.now();
+        if (now - lastWhiteboardSyncErrorAtRef.current > 5000) {
+          lastWhiteboardSyncErrorAtRef.current = now;
+          toast.error(err?.message || "Failed to sync whiteboard changes");
+        }
+      });
+    },
+    [meetingId, canEdit, currentUserId, updateWhiteboardMutation],
+  );
 
   // Throttle ref for live sync during drawing (every 300ms)
   const lastSyncTimeRef = useRef(0);
@@ -899,6 +966,7 @@ export function CollaborationRoom({
   };
 
   const handleCanvasMouseUp = () => {
+    if (!isDrawing) return;
     setIsDrawing(false);
     setLastPoint(null);
 
@@ -914,23 +982,34 @@ export function CollaborationRoom({
   };
 
   const clearWhiteboard = () => {
+    if (meetingId && !canEditWhiteboard) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.fillStyle = "#f5f5f5";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    stickyNotesRef.current = [];
+    textBoxesRef.current = [];
     setStickyNotes([]);
     setTextBoxes([]);
+    const clearedData = canvas.toDataURL("image/jpeg", 0.5);
     toast.success("Whiteboard cleared");
 
-    // Sync cleared whiteboard
-    syncWhiteboard();
+    // Sync cleared whiteboard with explicit empty notes/text boxes
+    syncWhiteboard({ canvasData: clearedData, stickyNotes: [], textBoxes: [] });
+    saveStateToHistory({ canvasData: clearedData, stickyNotes: [], textBoxes: [] });
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (meetingId && userRole === undefined) {
+      toast.info("Still syncing your room permissions. Please try again in a moment.");
+      e.target.value = "";
+      return;
+    }
 
     if (meetingId && !canEdit) {
       toast.error("View-only participants cannot upload files. Request edit access first.");
@@ -954,21 +1033,52 @@ export function CollaborationRoom({
       return;
     }
 
+    const lowerName = file.name.toLowerCase();
+    const extMimeMap: Record<string, string> = {
+      ".pdf": "application/pdf",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".gif": "image/gif",
+      ".webp": "image/webp",
+      ".txt": "text/plain",
+      ".csv": "text/csv",
+      ".doc": "application/msword",
+      ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ".ppt": "application/vnd.ms-powerpoint",
+      ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      ".xls": "application/vnd.ms-excel",
+      ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    };
+    const matchedExt = Object.keys(extMimeMap).find((ext) => lowerName.endsWith(ext));
+    const effectiveMime = file.type || (matchedExt ? extMimeMap[matchedExt] : "application/octet-stream");
+
+    // Check file type - PPT must be checked BEFORE Word because PPTX mime type contains "document"
+    const isPPT =
+      lowerName.endsWith(".pptx") ||
+      lowerName.endsWith(".ppt") ||
+      effectiveMime.includes("presentationml") ||
+      effectiveMime.includes("ms-powerpoint");
+    const isWord =
+      (lowerName.endsWith(".docx") ||
+        lowerName.endsWith(".doc") ||
+        effectiveMime.includes("wordprocessingml") ||
+        effectiveMime === "application/msword") &&
+      !isPPT;
+    const isPlainText =
+      lowerName.endsWith(".txt") ||
+      lowerName.endsWith(".csv") ||
+      effectiveMime.startsWith("text/");
+
     const fileUrl = URL.createObjectURL(file);
     let fileContent: string | undefined;
     let fileDataUrl: string = fileUrl;
 
-    // Convert PDFs and images to base64 for sharing across users
-    // Limit to files under 3MB to avoid Convex size limits
-    const MAX_BASE64_SIZE = 3 * 1024 * 1024; // 3MB
-
-    if (
-      (file.type === "application/pdf" || file.type.startsWith("image/")) &&
-      file.size < MAX_BASE64_SIZE
-    ) {
+    // Encode all non-Word/non-PPT files (PDF, images, TXT, CSV, XLS/XLSX, etc.)
+    // as data URLs so other participants can preview and download them (never dead blob: URLs).
+    if (!isPPT && !isWord) {
       try {
         const arrayBuffer = await file.arrayBuffer();
-        // Use a more efficient base64 conversion
         const bytes = new Uint8Array(arrayBuffer);
         let binary = "";
         const chunkSize = 8192;
@@ -976,34 +1086,18 @@ export function CollaborationRoom({
           const chunk = bytes.subarray(i, i + chunkSize);
           binary += String.fromCharCode.apply(null, Array.from(chunk));
         }
-        const base64 = btoa(binary);
-        fileDataUrl = `data:${file.type};base64,${base64}`;
-        toast.success(`File converted for sharing`);
+        fileDataUrl = `data:${effectiveMime};base64,${btoa(binary)}`;
+        if (isPlainText) {
+          fileContent = new TextDecoder("utf-8").decode(bytes);
+        }
       } catch (error) {
-        console.error("Error converting file to base64:", error);
-        fileDataUrl = fileUrl;
-        toast.warning("File may not be visible to other participants");
+        console.error("Error encoding file for sharing:", error);
+        toast.error("Could not read file for sharing");
+        URL.revokeObjectURL(fileUrl);
+        e.target.value = "";
+        return;
       }
-    } else if (
-      file.size >= MAX_BASE64_SIZE &&
-      !file.name.endsWith(".pptx") &&
-      !file.name.endsWith(".ppt")
-    ) {
-      toast.warning(
-        "File is too large (max 3MB). Other participants may not see it.",
-      );
     }
-
-    // Check file type - PPT must be checked BEFORE Word because PPTX mime type contains "document"
-    const isPPT =
-      file.name.endsWith(".pptx") ||
-      file.name.endsWith(".ppt") ||
-      file.type.includes("presentationml");
-    const isWord =
-      (file.name.endsWith(".docx") ||
-        file.name.endsWith(".doc") ||
-        file.type.includes("wordprocessingml")) &&
-      !isPPT;
 
     // Convert PowerPoint to editable slides
     if (isPPT) {
@@ -1029,9 +1123,12 @@ export function CollaborationRoom({
               const uploadUrl = await generatePptUploadUrl();
               const response = await fetch(uploadUrl, {
                 method: "POST",
-                headers: { "Content-Type": imageBlob.type },
+                headers: { "Content-Type": imageBlob.type || "application/octet-stream" },
                 body: imageBlob,
               });
+              if (!response.ok) {
+                throw new Error(`Presentation image upload failed (${response.status})`);
+              }
               const { storageId } = await response.json();
 
               // Get the image URL
@@ -1070,6 +1167,9 @@ export function CollaborationRoom({
       } catch (error) {
         console.error("Error converting presentation:", error);
         toast.error("Could not parse presentation");
+        URL.revokeObjectURL(fileUrl);
+        e.target.value = "";
+        return;
       } finally {
         setIsLoadingDoc(false);
       }
@@ -1089,6 +1189,9 @@ export function CollaborationRoom({
       } catch (error) {
         console.error("Error converting document:", error);
         toast.error("Could not preview document");
+        URL.revokeObjectURL(fileUrl);
+        e.target.value = "";
+        return;
       } finally {
         setIsLoadingDoc(false);
       }
@@ -1097,31 +1200,31 @@ export function CollaborationRoom({
       setPptSlides([]);
     }
 
+    if (fileContent && new TextEncoder().encode(fileContent).length > MAX_FILE_SIZE) {
+      toast.error(
+        "Parsed document content exceeds 500 KB (e.g. embedded images). Please compress or remove large images and retry.",
+      );
+      URL.revokeObjectURL(fileUrl);
+      e.target.value = "";
+      return;
+    }
+
     // If using Convex (real meeting), share file to all participants
     if (meetingId) {
       try {
-        // For PPT and Word files, we don't need to store fileUrl since content is in fileContent
-        // This reduces data size and blob URLs don't work across users anyway
-        const isPPTOrWord =
-          file.name.endsWith(".pptx") ||
-          file.name.endsWith(".ppt") ||
-          file.name.endsWith(".docx") ||
-          file.name.endsWith(".doc") ||
-          file.type.includes("presentation") ||
-          file.type.includes("word");
-
-        const urlToStore = isPPTOrWord ? "content-based" : fileDataUrl;
+        const urlToStore = isPPT || isWord ? "content-based" : fileDataUrl;
 
         await shareFileMutation({
           meetingId,
           fileName: file.name,
-          fileType: file.type,
+          fileType: effectiveMime,
           fileSize: file.size,
           fileUrl: urlToStore,
           fileContent: fileContent,
           uploaderId: currentUserId,
           uploaderName: currentUserName,
         });
+        URL.revokeObjectURL(fileUrl);
         if (isHost) {
           notifyMeetingHost({
             type: "cv-collab-doc-shared",
@@ -1130,7 +1233,8 @@ export function CollaborationRoom({
         }
         toast.success(`File "${file.name}" shared with all participants`);
       } catch (error: any) {
-        toast.error(error.message || "Failed to share file");
+        URL.revokeObjectURL(fileUrl);
+        toast.error(error?.message || "Failed to share file");
         e.target.value = "";
         return;
       }
@@ -1140,7 +1244,7 @@ export function CollaborationRoom({
         id: `file-${Date.now()}`,
         name: file.name,
         url: fileUrl,
-        type: file.type,
+        type: effectiveMime,
         size: file.size,
         ownerId: currentUser.id,
         ownerName: currentUser.name,
@@ -1195,14 +1299,20 @@ export function CollaborationRoom({
   };
 
   const handleDownloadFile = (file: UploadedFile) => {
+    const lowerFileName = file.name.toLowerCase();
+    const matchedRoomFile =
+      activeSharedFile?._id === file.id
+        ? activeSharedFile
+        : roomFiles?.find((rf) => rf._id === file.id);
+
     // For Word documents, download the edited content
     if (
-      file.name.endsWith(".docx") ||
-      file.name.endsWith(".doc") ||
+      lowerFileName.endsWith(".docx") ||
+      lowerFileName.endsWith(".doc") ||
       file.type.includes("word")
     ) {
       // Get the current content from Convex or local state
-      const currentContent = activeSharedFile?.fileContent ?? docxHtml;
+      const currentContent = matchedRoomFile?.fileContent ?? (activeSharedFile?._id === file.id ? docxHtml : "");
 
       if (currentContent) {
         // Create a full HTML document with styles
@@ -1249,12 +1359,12 @@ ${currentContent}
 
     // For PowerPoint, download the edited slides as HTML
     if (
-      file.name.endsWith(".pptx") ||
-      file.name.endsWith(".ppt") ||
+      lowerFileName.endsWith(".pptx") ||
+      lowerFileName.endsWith(".ppt") ||
       file.type.includes("presentation")
     ) {
-      const currentSlides = activeSharedFile?.fileContent
-        ? jsonToSlides(activeSharedFile.fileContent)
+      const currentSlides = matchedRoomFile?.fileContent
+        ? jsonToSlides(matchedRoomFile.fileContent)
         : pptSlides;
 
       if (currentSlides.length > 0) {
@@ -1316,9 +1426,34 @@ ${currentContent}
       }
     }
 
-    // For other files, download the original
+    // For other files, download the original data URL / URL or text content fallback
+    const downloadUrl =
+      file.url && file.url !== "content-based"
+        ? file.url
+        : matchedRoomFile?.fileUrl && matchedRoomFile.fileUrl !== "content-based"
+          ? matchedRoomFile.fileUrl
+          : "";
+    if (!downloadUrl) {
+      if (matchedRoomFile?.fileContent) {
+        const blob = new Blob([matchedRoomFile.fileContent], {
+          type: file.type || "text/plain;charset=utf-8",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = file.name;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        toast.success(`Downloading ${file.name}`);
+        return;
+      }
+      toast.error("File content is not available for download.");
+      return;
+    }
     const link = document.createElement("a");
-    link.href = file.url;
+    link.href = downloadUrl;
     link.download = file.name;
     document.body.appendChild(link);
     link.click();
@@ -1966,7 +2101,7 @@ ${currentContent}
                   type="file"
                   onChange={handleFileUpload}
                   className="hidden"
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.csv,.png,.jpg,.jpeg,.gif,.webp"
                 />
                 <button
                   onClick={createNewDocument}

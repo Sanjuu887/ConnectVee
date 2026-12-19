@@ -730,6 +730,9 @@ export const updateWhiteboard = mutation({
   },
   handler: async (ctx, args) => {
     const { user: whiteboardEditor } = await requireRoom(ctx, args.meetingId, true);
+    if (utf8ByteLength(args.canvasData) > 900 * 1024) {
+      throw new ConvexError("Whiteboard snapshot is too large to sync. Clear some strokes and try again.");
+    }
     // Check if whiteboard data exists for this meeting
     const existing = await ctx.db
       .query("whiteboardData")
@@ -794,7 +797,7 @@ export const storePptImage = mutation({
     storageId: v.id("_storage"),
   },
   handler: async (ctx, args) => {
-    await requireRoom(ctx, args.meetingId);
+    await requireRoom(ctx, args.meetingId, true);
     // Get the URL for the stored image
     const imageUrl = await ctx.storage.getUrl(args.storageId);
 
@@ -842,7 +845,7 @@ export const storePptSlide = mutation({
     backgroundColor: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireRoom(ctx, args.meetingId);
+    await requireRoom(ctx, args.meetingId, true);
     // Check if slide already exists
     const existing = await ctx.db
       .query("pptSlides")

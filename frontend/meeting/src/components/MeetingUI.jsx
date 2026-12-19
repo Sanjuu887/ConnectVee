@@ -372,6 +372,10 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const [collaborationTicket, setCollaborationTicket] = useState(null);
   const [collabInvite, setCollabInvite] = useState(null);
   const [collabRespondBusy, setCollabRespondBusy] = useState("");
+  const [collabPresenceNotice, setCollabPresenceNotice] = useState(null);
+  const collabPresenceTimerRef = useRef(null);
+  const collabPresenceSentRef = useRef(false);
+  const collabPresenceSeenRef = useRef(new Map());
   const collabInviteRef = useRef(null);
   const collabIframeRef = useRef(null);
 
@@ -660,6 +664,26 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
           setMeetingNotice("Your collaboration access was revoked by the host.");
           setTimeout(() => setMeetingNotice(""), 4500);
         }
+      } else if (message.appType === "room-collaboration-presence") {
+        if (message.roomId && message.roomId !== roomId) return;
+        if (!message.memberId || message.memberId === peerId) return;
+        const action = message.action === "left" ? "left" : "joined";
+        const memberName = (message.memberName || "A participant").trim();
+        const dedupeKey = `${message.memberId}:${action}`;
+        const now = Date.now();
+        const lastSeen = collabPresenceSeenRef.current.get(dedupeKey) || 0;
+        if (now - lastSeen < 4000) return;
+        collabPresenceSeenRef.current.set(dedupeKey, now);
+        const text =
+          action === "joined"
+            ? `${memberName} opened Collaboration`
+            : `${memberName} left Collaboration`;
+        setCollabPresenceNotice({ id: `${dedupeKey}:${now}`, memberName, action, text });
+        if (collabPresenceTimerRef.current) clearTimeout(collabPresenceTimerRef.current);
+        collabPresenceTimerRef.current = setTimeout(() => {
+          setCollabPresenceNotice(null);
+          collabPresenceTimerRef.current = null;
+        }, 4500);
       } else if (message.appType === "media-update") {
         const {
           sender,
@@ -998,6 +1022,29 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       sendMessage("media-state-request", {});
     }
   }, [connected, sendMessage]);
+
+  // Announce Collaboration workspace join/leave to other participants in the room (deduplicated)
+  useEffect(() => {
+    if (!connected) return;
+    if (showCollaboration && collabStatus === "ready") {
+      if (!collabPresenceSentRef.current) {
+        collabPresenceSentRef.current = true;
+        sendMessage("collaboration-presence", { state: "joined" });
+      }
+    } else if (!showCollaboration && collabPresenceSentRef.current) {
+      collabPresenceSentRef.current = false;
+      sendMessage("collaboration-presence", { state: "left" });
+    }
+  }, [connected, showCollaboration, collabStatus, sendMessage]);
+
+  useEffect(() => {
+    return () => {
+      if (collabPresenceTimerRef.current) {
+        clearTimeout(collabPresenceTimerRef.current);
+        collabPresenceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Connect to SpeechRecognition
   useEffect(() => {
@@ -2879,13 +2926,50 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         })()}
       </div>
 
-      {/* ── Host: Branded Join Request & Participant Collaboration Invite Notifications ── */}
+      {/* ── Host: Branded Join Request, Collaboration Presence & Invite Notifications ── */}
       {((isHost && joinRequests.length > 0) ||
+        Boolean(collabPresenceNotice) ||
         (!isHost && collabInvite?.active && collabInvite.myStatus === "pending" && !showCollaboration)) && (
         <div
           aria-label="Meeting notifications"
           className="fixed top-[72px] right-4 z-[9999] flex flex-col gap-2.5 max-h-[calc(100vh-160px)] overflow-y-auto p-1"
         >
+          {collabPresenceNotice && (
+            <div
+              key={collabPresenceNotice.id}
+              role="status"
+              aria-live="polite"
+              className="w-[310px] rounded-2xl border px-3.5 py-3 shadow-2xl backdrop-blur-xl flex items-center gap-2.5"
+              style={{
+                background: "var(--cv-surface)",
+                borderColor: "var(--cv-border-strong)",
+                color: "var(--cv-text)",
+              }}
+            >
+              <div
+                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: "var(--cv-accent-soft)", color: "var(--cv-accent)" }}
+              >
+                <FileText size={15} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold truncate">{collabPresenceNotice.text}</p>
+                <p className="text-[10.5px] truncate" style={{ color: "var(--cv-text-muted)" }}>
+                  {collabPresenceNotice.action === "joined"
+                    ? "Active in shared workspace"
+                    : "Closed shared workspace"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollabPresenceNotice(null)}
+                aria-label="Dismiss notification"
+                className="cv-close-btn shrink-0"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
           {!isHost && collabInvite?.active && collabInvite.myStatus === "pending" && !showCollaboration && (
             <div
               role="status"

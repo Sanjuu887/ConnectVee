@@ -137,6 +137,9 @@ async def update_collab_member_access(room, target_member_id: str, action: str):
         room["collaboration"] = {
             k: v for k, v in room["collaboration"].items() if v["member"] != target_member_id
         }
+        active_collab = room.get("active_collab_members")
+        if isinstance(active_collab, set):
+            active_collab.discard(target_member_id)
     elif action in ("restore", "reinvite", "invite"):
         state["statuses"][target_member_id] = "pending"
         state["active"] = state["active"] or bool(state["documentTitle"])
@@ -168,3 +171,40 @@ def is_collab_revoked(room, member_id: str) -> bool:
     if not state:
         return False
     return state["statuses"].get(member_id) == "revoked"
+
+
+async def handle_collab_presence(room, room_id: str, member, state: str) -> bool:
+    """Broadcast room-scoped Collaboration open/close notifications with deduplication."""
+    if state not in ("joined", "left"):
+        return False
+    active = room.setdefault("active_collab_members", set())
+    member_id = member["id"]
+    if state == "joined":
+        if member_id in active:
+            return False
+        active.add(member_id)
+    else:
+        if member_id not in active:
+            return False
+        active.discard(member_id)
+
+    payload = {
+        "type": "app-message",
+        "appType": "room-collaboration-presence",
+        "roomId": room_id,
+        "action": state,
+        "memberId": member_id,
+        "memberName": member.get("name", "Participant"),
+    }
+    for uid, socket in list(room["participants"].items()):
+        if uid == member_id:
+            continue
+        try:
+            await socket.send_json(payload)
+        except (RuntimeError, WebSocketDisconnect, OSError):
+            pass
+    return True
+
+
+async def clear_collab_presence(room, room_id: str, member) -> bool:
+    return await handle_collab_presence(room, room_id, member, "left")

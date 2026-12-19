@@ -17,6 +17,8 @@ from routes.inclusive import SIGN_LABELS
 from inclusive.speech_to_text import MAX_AUDIO_BYTES, LANGUAGES, validate_wav, transcribe_wav
 from services.collab_invites import (
     build_collab_payload,
+    clear_collab_presence,
+    handle_collab_presence,
     is_collab_revoked,
     publish_collab_state,
     respond_collab_invite,
@@ -680,7 +682,13 @@ async def websocket_signaling(websocket: WebSocket):
                 continue
 
             app_type = message.get("appType")
-            if app_type in ("room-recording-state", "recording-sync", "recording-stopped", "room-collaboration-state"):
+            if app_type in ("room-recording-state", "recording-sync", "recording-stopped", "room-collaboration-state", "room-collaboration-presence"):
+                continue
+            if app_type == "collaboration-presence":
+                if message.get("type") == "app-message" and not is_collab_revoked(room, user_id):
+                    state = message.get("state")
+                    if isinstance(state, str):
+                        await handle_collab_presence(room, room_id, member, state.strip().lower())
                 continue
             if app_type in ("recording-status-request", "recording-vote", "recording-start", "recording-finish", "recording-cancel"):
                 if message.get("type") == "app-message":
@@ -802,5 +810,6 @@ async def websocket_signaling(websocket: WebSocket):
                     pass
             if "collab_invite" in room and room["collab_invite"].get("active"):
                 await publish_collab_state(room)
+            await clear_collab_presence(room, room_id, member)
 
             # Keep admitted membership for reconnect; never promote a guest.

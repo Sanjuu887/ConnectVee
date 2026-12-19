@@ -17,7 +17,11 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(BACKEND_DIR))
 
 from routes.rooms import active_rooms, digest, router as rooms_router  # noqa: E402
-from services.collab_invites import update_collab_member_access  # noqa: E402
+from services.collab_invites import (  # noqa: E402
+    clear_collab_presence,
+    handle_collab_presence,
+    update_collab_member_access,
+)
 
 SECRET = "test-bridge-secret-" + ("s" * 40)
 os.environ["CONNECTVEE_COLLAB_BRIDGE_SECRET"] = SECRET
@@ -160,5 +164,64 @@ def test_collab_ticket_auth():
     print("PASS test_collab_ticket_auth")
 
 
+def test_collab_presence_notifications():
+    import asyncio
+
+    class _RecordingSocket:
+        def __init__(self):
+            self.messages = []
+
+        async def send_json(self, payload):
+            self.messages.append(payload)
+
+    active_rooms.clear()
+    room_a = "c" * 16
+    room_b = "d" * 16
+    host_a = "host-" + "5" * 24
+    guest_a = "guest-" + "6" * 24
+    host_b = "host-" + "7" * 24
+    guest_b = "guest-" + "8" * 24
+    ra = _seed_room(room_a, host_a, guest_a)
+    rb = _seed_room(room_b, host_b, guest_b)
+
+    ws_host_a, ws_guest_a = _RecordingSocket(), _RecordingSocket()
+    ws_host_b, ws_guest_b = _RecordingSocket(), _RecordingSocket()
+    ra["participants"] = {host_a: ws_host_a, guest_a: ws_guest_a}
+    rb["participants"] = {host_b: ws_host_b, guest_b: ws_guest_b}
+
+    async def run():
+        # Host opens Collaboration -> Guest A receives notification, Host A and Room B do not
+        assert await handle_collab_presence(ra, room_a, ra["members"][host_a], "joined") is True
+        assert len(ws_guest_a.messages) == 1
+        assert ws_guest_a.messages[0]["appType"] == "room-collaboration-presence"
+        assert ws_guest_a.messages[0]["action"] == "joined"
+        assert ws_guest_a.messages[0]["memberName"] == "Host"
+        assert ws_guest_a.messages[0]["roomId"] == room_a
+        assert len(ws_host_a.messages) == 0
+        assert len(ws_host_b.messages) == 0
+        assert len(ws_guest_b.messages) == 0
+
+        # Duplicate "joined" (iframe reload/reconnect) is suppressed
+        assert await handle_collab_presence(ra, room_a, ra["members"][host_a], "joined") is False
+        assert len(ws_guest_a.messages) == 1
+
+        # Guest opens Collaboration -> Host A notified
+        assert await handle_collab_presence(ra, room_a, ra["members"][guest_a], "joined") is True
+        assert len(ws_host_a.messages) == 1
+        assert ws_host_a.messages[0]["action"] == "joined"
+        assert ws_host_a.messages[0]["memberName"] == "Guest"
+
+        # Guest disconnects -> Host A receives "left", duplicate "left" suppressed
+        assert await clear_collab_presence(ra, room_a, ra["members"][guest_a]) is True
+        assert len(ws_host_a.messages) == 2
+        assert ws_host_a.messages[1]["action"] == "left"
+        assert await clear_collab_presence(ra, room_a, ra["members"][guest_a]) is False
+        assert len(ws_host_a.messages) == 2
+
+    asyncio.run(run())
+    print("PASS test_collab_presence_notifications")
+
+
 if __name__ == "__main__":
     test_collab_ticket_auth()
+    test_collab_presence_notifications()
