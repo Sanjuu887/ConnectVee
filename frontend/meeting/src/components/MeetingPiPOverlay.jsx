@@ -29,7 +29,7 @@ function MiniTile({ participant, localStream, isCameraOn, isMuted }) {
   }, [attachStream, showVideo]);
 
   return (
-    <div className="relative rounded-lg overflow-hidden bg-[#1a1a1a] w-full aspect-video">
+    <div className="relative rounded-xl overflow-hidden bg-[var(--cv-stage-bg,#121821)] border border-white/10 w-full aspect-video shadow-inner">
       {showVideo ? (
         <video
           ref={videoRef}
@@ -39,37 +39,43 @@ function MiniTile({ participant, localStream, isCameraOn, isMuted }) {
           className="w-full h-full object-cover"
         />
       ) : (
-        <div className="w-full h-full flex items-center justify-center bg-[#1c1c1c]">
-          <div className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center">
-            <span className="text-[11px] font-semibold text-white/60 tracking-wider select-none">
+        <div className="w-full h-full flex items-center justify-center bg-[var(--cv-stage-bg,#141a24)]">
+          <div className="w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center">
+            <span className="text-xs font-semibold text-white/80 tracking-wider select-none">
               {initials}
             </span>
           </div>
         </div>
       )}
 
+      {/* Subtle bottom scrim for readable label contrast */}
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/65 via-black/25 to-transparent"
+        aria-hidden="true"
+      />
+
       {/* name tag */}
-      <div className="absolute bottom-1 left-1.5 flex items-center gap-1">
+      <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1.5 rounded-full bg-black/50 backdrop-blur-sm border border-white/10 px-2 py-0.5 max-w-[calc(100%-0.75rem)]">
         <span
-          className={`w-[5px] h-[5px] rounded-full shrink-0 ${
-            isHost ? "bg-emerald-400" : "bg-amber-400/80"
+          className={`w-[6px] h-[6px] rounded-full shrink-0 ${
+            isHost ? "bg-emerald-400" : "bg-amber-400"
           }`}
         />
-        <span className="text-[8px] font-semibold tracking-[0.12em] text-white/70 uppercase select-none truncate max-w-[70px]">
+        <span className="text-[9px] font-semibold tracking-[0.08em] text-white/90 uppercase select-none truncate max-w-[110px]">
           {label}
         </span>
       </div>
 
       {/* status icons */}
-      <div className="absolute top-1 right-1 flex gap-1">
+      <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
         {isMuted && (
-          <div className="w-4 h-4 rounded-full bg-red-500/30 flex items-center justify-center">
-            <MicOff size={9} className="text-red-400" />
+          <div className="w-5 h-5 rounded-full bg-black/55 backdrop-blur-sm border border-red-400/40 flex items-center justify-center">
+            <MicOff size={10} className="text-red-400" />
           </div>
         )}
         {!showVideo && (
-          <div className="w-4 h-4 rounded-full bg-red-500/30 flex items-center justify-center">
-            <VideoOff size={9} className="text-red-400" />
+          <div className="w-5 h-5 rounded-full bg-black/55 backdrop-blur-sm border border-red-400/40 flex items-center justify-center">
+            <VideoOff size={10} className="text-red-400" />
           </div>
         )}
       </div>
@@ -207,44 +213,46 @@ export default function MeetingPiPOverlay({
     <div ref={overlayRef} style={posStyle} className="select-none">
       {/* Card */}
       <div
-        className="rounded-2xl overflow-hidden shadow-2xl border border-[var(--cv-border-strong)] text-[var(--cv-text)]"
+        className="rounded-2xl overflow-hidden border border-[var(--cv-border-strong)] text-[var(--cv-text)]"
         style={{
-          width: minimized ? 220 : 260,
+          width: minimized ? 224 : 264,
           background: "var(--cv-surface)",
+          boxShadow: "var(--cv-shadow)",
           backdropFilter: "blur(18px)",
           WebkitBackdropFilter: "blur(18px)",
         }}
       >
         {/* ── drag handle / header ── */}
         <div
-          className="flex items-center justify-between px-3 py-2 cursor-grab active:cursor-grabbing"
+          className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-[var(--cv-border)] cursor-grab active:cursor-grabbing"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
         >
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-              <span className="text-[10px] font-bold text-[var(--cv-text)] tracking-widest uppercase">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-red-500/12 border border-red-500/25 px-2 py-0.5 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+              <span className="cv-mono text-[9.5px] font-bold text-red-500 tracking-wider uppercase">
                 Live
               </span>
             </div>
             {duration !== undefined && (
-              <span className="text-[10px] text-[var(--cv-text-muted)] tabular-nums">
+              <span className="cv-mono text-[10.5px] text-[var(--cv-text-muted)] tabular-nums truncate">
                 {fmt(duration)}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1">
-            <div className="flex items-center gap-0.5 text-[var(--cv-text-muted)]">
-              <Users size={9} />
-              <span className="text-[9px]">{count}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex items-center gap-1 rounded-full bg-[var(--cv-surface-muted)] border border-[var(--cv-border)] px-1.5 py-0.5 text-[var(--cv-text-muted)]">
+              <Users size={10} />
+              <span className="text-[10px] font-medium tabular-nums">{count}</span>
             </div>
-            <GripHorizontal size={13} className="text-[var(--cv-text-subtle)] ml-1" />
+            <GripHorizontal size={13} className="text-[var(--cv-text-subtle)]" />
             <button
               onClick={() => setMinimized((v) => !v)}
-              className="ml-1 w-5 h-5 rounded flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-all text-xs font-bold cursor-pointer"
+              className="w-5 h-5 rounded-md flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-colors text-[10px] font-bold cursor-pointer"
               title={minimized ? "Expand" : "Minimise"}
+              aria-label={minimized ? "Expand video overlay" : "Minimize video overlay"}
             >
               {minimized ? "▲" : "▼"}
             </button>
@@ -253,7 +261,7 @@ export default function MeetingPiPOverlay({
 
         {/* ── single pinned video ── */}
         {!minimized && pinned && (
-          <div className="px-2 pb-1">
+          <div className="p-2.5 pb-2">
             <MiniTile
               key={pinned.id}
               participant={pinned}
@@ -263,21 +271,23 @@ export default function MeetingPiPOverlay({
             />
             {/* navigation arrows + participant name */}
             {count > 1 && (
-              <div className="flex items-center justify-between mt-1">
+              <div className="flex items-center justify-between gap-2 mt-2 px-0.5">
                 <button
                   onClick={prevParticipant}
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-all text-xs font-bold cursor-pointer"
+                  className="w-6 h-6 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface-muted)] flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-colors text-[10px] font-bold cursor-pointer shrink-0"
                   title="Previous"
+                  aria-label="Previous participant"
                 >
                   ◀
                 </button>
-                <span className="text-[9px] text-[var(--cv-text-muted)] tracking-wider uppercase truncate max-w-[140px]">
-                  {pinned.label} ({safeIdx + 1}/{count})
+                <span className="text-[10px] font-medium text-[var(--cv-text-muted)] tracking-wide truncate max-w-[148px] tabular-nums">
+                  {pinned.label} · {safeIdx + 1}/{count}
                 </span>
                 <button
                   onClick={nextParticipant}
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-all text-xs font-bold cursor-pointer"
+                  className="w-6 h-6 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface-muted)] flex items-center justify-center text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] transition-colors text-[10px] font-bold cursor-pointer shrink-0"
                   title="Next"
+                  aria-label="Next participant"
                 >
                   ▶
                 </button>
@@ -287,7 +297,7 @@ export default function MeetingPiPOverlay({
         )}
 
         {/* ── controls ── */}
-        <div className="flex items-center justify-center gap-2 px-3 py-2.5">
+        <div className="flex items-center justify-center gap-2.5 px-3 py-2.5 border-t border-[var(--cv-border)] bg-[var(--cv-surface-muted)]/40">
           {/* Mute */}
           <button
             onClick={onToggleMute}

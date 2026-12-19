@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Trash2,
@@ -35,6 +35,7 @@ import { useTheme } from "../features/theme.jsx";
 import ConnectVeeLoader, { ConnectVeeEmblem } from "../components/ConnectVeeLoader";
 
 export default function MeetingLockerPage() {
+  const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === "dark";
 
@@ -50,7 +51,8 @@ export default function MeetingLockerPage() {
   const [unlockPassword, setUnlockPassword] = useState("");
   const [showUnlockPassword, setShowUnlockPassword] = useState(false);
   const [unlockError, setUnlockError] = useState("");
-  const [passwordModalMode, setPasswordModalMode] = useState(null); // null | "first-lock" | "set" | "change"
+  const [passwordModalMode, setPasswordModalMode] = useState(null); // null | "first-lock" | "set" | "change" | "open-setup" | "open-verify"
+  const [pendingRecordingId, setPendingRecordingId] = useState(null);
   const [currentLockerPassword, setCurrentLockerPassword] = useState("");
   const [newLockerPassword, setNewLockerPassword] = useState("");
   const [confirmLockerPassword, setConfirmLockerPassword] = useState("");
@@ -211,8 +213,9 @@ export default function MeetingLockerPage() {
     return () => clearTimeout(timer);
   }, [fetchMeetings]);
 
-  const openPasswordModal = (mode) => {
+  const openPasswordModal = (mode, targetMeetingId = null) => {
     setPasswordModalMode(mode);
+    setPendingRecordingId(targetMeetingId);
     setCurrentLockerPassword("");
     setNewLockerPassword("");
     setConfirmLockerPassword("");
@@ -222,9 +225,17 @@ export default function MeetingLockerPage() {
     setPasswordModalSuccess("");
   };
 
+  const handleOpenHistoryRecording = (meetingId) => {
+    openPasswordModal(hasPassword ? "open-verify" : "open-setup", meetingId);
+  };
+
   const closePasswordModal = () => {
     if (savingPassword) return;
     setPasswordModalMode(null);
+    setPendingRecordingId(null);
+    setCurrentLockerPassword("");
+    setNewLockerPassword("");
+    setConfirmLockerPassword("");
     setPasswordModalError("");
     setPasswordModalSuccess("");
   };
@@ -269,6 +280,45 @@ export default function MeetingLockerPage() {
     setPasswordModalError("");
     setPasswordModalSuccess("");
 
+    if (passwordModalMode === "open-verify") {
+      if (!currentLockerPassword) {
+        setPasswordModalError("Enter your Smart Locker password to open this recording.");
+        return;
+      }
+      setSavingPassword(true);
+      try {
+        const res = await lockerFetch(`${BACKEND_URL}/locker/unlock`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: currentLockerPassword }),
+        });
+        if (res.status === 401) {
+          window.location.href = signInUrl;
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || "Incorrect Smart Locker password. Please try again.");
+        }
+        const targetId = pendingRecordingId;
+        setCurrentLockerPassword("");
+        setPasswordModalMode(null);
+        setPendingRecordingId(null);
+        if (targetId) {
+          navigate(`/meeting/${targetId}`);
+        }
+      } catch (err) {
+        if (/signed-in portal|session expired/i.test(err?.message || "")) {
+          window.location.href = signInUrl;
+          return;
+        }
+        setPasswordModalError(err?.message || "Incorrect Smart Locker password. Please try again.");
+      } finally {
+        setSavingPassword(false);
+      }
+      return;
+    }
+
     if (passwordModalMode === "change" && !currentLockerPassword) {
       setPasswordModalError("Enter your current Smart Locker password.");
       return;
@@ -310,6 +360,10 @@ export default function MeetingLockerPage() {
           new_password: newLockerPassword,
         }),
       });
+      if (res.status === 401) {
+        window.location.href = signInUrl;
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || "Could not update Smart Locker password.");
@@ -318,6 +372,15 @@ export default function MeetingLockerPage() {
       setCurrentLockerPassword("");
       setNewLockerPassword("");
       setConfirmLockerPassword("");
+      if (passwordModalMode === "open-setup") {
+        const targetId = pendingRecordingId;
+        setPasswordModalMode(null);
+        setPendingRecordingId(null);
+        if (targetId) {
+          navigate(`/meeting/${targetId}`);
+        }
+        return;
+      }
       setPasswordModalSuccess(data.message || "Smart Locker password updated.");
     } catch (err) {
       setPasswordModalError(err?.message || "Could not update Smart Locker password.");
@@ -470,15 +533,25 @@ export default function MeetingLockerPage() {
     );
   }
 
+  const isScrollableHistoryView = !lockerLocked && !error && !loading && sectionTab === "history";
+
   return (
     <div
       data-theme={theme}
-      className="min-h-screen w-full bg-[var(--cv-bg)] font-[Inter] overflow-y-auto text-[var(--cv-text)] px-4 py-6 sm:px-6 md:px-10 md:py-8 transition-colors duration-250"
+      className={`min-h-screen w-full bg-[var(--cv-bg)] font-[Inter] text-[var(--cv-text)] px-4 py-6 sm:px-6 md:px-10 md:py-8 transition-colors duration-250 ${
+        isScrollableHistoryView
+          ? "flex flex-col md:h-screen md:overflow-hidden overflow-y-auto"
+          : "overflow-y-auto"
+      }`}
     >
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div
+        className={`w-full max-w-5xl mx-auto ${
+          isScrollableHistoryView ? "flex flex-col gap-6 flex-1 min-h-0" : "space-y-6"
+        }`}
+      >
         {/* Top Workspace Header */}
         <header
-          className="rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+          className="shrink-0 rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] px-5 py-4 flex flex-wrap items-center justify-between gap-4"
           style={{ boxShadow: "var(--cv-shadow)" }}
         >
           <div className="flex items-center gap-3.5 min-w-0">
@@ -600,7 +673,7 @@ export default function MeetingLockerPage() {
 
         {/* User Profile & Library Summary */}
         {!lockerLocked && !authRequired && (
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl border border-[var(--cv-border)] bg-[var(--cv-surface)] text-xs">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl border border-[var(--cv-border)] bg-[var(--cv-surface)] text-xs">
             <div className="flex flex-wrap items-center gap-2 text-[var(--cv-text-muted)] min-w-0">
               <span className="font-semibold text-[var(--cv-text)] truncate">
                 {user.displayName || "ConnectVee Account"}
@@ -694,7 +767,7 @@ export default function MeetingLockerPage() {
         ) : (
           <>
             {/* Tabs + Search + Sort + Filter Controls */}
-            <div className="flex flex-col gap-4">
+            <div className="shrink-0 flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex rounded-xl bg-[var(--cv-surface)] border border-[var(--cv-border-strong)] p-1">
                   {[
@@ -852,61 +925,89 @@ export default function MeetingLockerPage() {
                   </p>
                 </div>
               ) : (
-                <div className="grid gap-3">
-                  {filteredHistory.map((h) => (
-                    <div
-                      key={h.history_id}
-                      className="flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5 rounded-2xl bg-[var(--cv-surface)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] transition-all"
-                    >
-                      <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold truncate">{h.meeting_name}</h3>
-                          <span className="cv-mono text-[10px] uppercase px-2.5 py-0.5 rounded-full bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] font-semibold">
-                            {h.attendance_status}
-                          </span>
-                          {h.has_recording ? (
-                            <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
-                              Recorded
+                <div className="flex flex-col gap-3 max-h-[60vh] md:max-h-none md:flex-1 md:min-h-0 overflow-y-auto pr-1.5 pb-1 scroll-smooth">
+                  {filteredHistory.map((h) => {
+                    const hasRecording = Boolean(h.has_recording && h.saved_meeting_id);
+                    return (
+                      <div
+                        key={h.history_id}
+                        role={hasRecording ? "button" : undefined}
+                        tabIndex={hasRecording ? 0 : undefined}
+                        onClick={
+                          hasRecording
+                            ? () => handleOpenHistoryRecording(h.saved_meeting_id)
+                            : undefined
+                        }
+                        onKeyDown={
+                          hasRecording
+                            ? (e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleOpenHistoryRecording(h.saved_meeting_id);
+                                }
+                              }
+                            : undefined
+                        }
+                        className={`flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5 rounded-2xl bg-[var(--cv-surface)] border border-[var(--cv-border)] transition-all ${
+                          hasRecording
+                            ? "hover:border-[var(--cv-accent)] cursor-pointer group"
+                            : "hover:border-[var(--cv-border-strong)]"
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-semibold truncate">{h.meeting_name}</h3>
+                            <span className="cv-mono text-[10px] uppercase px-2.5 py-0.5 rounded-full bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] font-semibold">
+                              {h.attendance_status}
                             </span>
-                          ) : (
-                            <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--cv-surface-muted)] text-[var(--cv-text-muted)] border border-[var(--cv-border)]">
-                              Attended · Not recorded
+                            {h.has_recording ? (
+                              <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium">
+                                Recorded
+                              </span>
+                            ) : (
+                              <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--cv-surface-muted)] text-[var(--cv-text-muted)] border border-[var(--cv-border)]">
+                                Attended · Not recorded
+                              </span>
+                            )}
+                            {h.has_summary && (
+                              <span className="inline-flex items-center gap-1 cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--cv-surface-muted)] border border-[var(--cv-border)]">
+                                <Sparkles size={10} /> AI Summary
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--cv-text-muted)]">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar size={12} /> {formatDate(h.started_at)}
                             </span>
-                          )}
-                          {h.has_summary && (
-                            <span className="inline-flex items-center gap-1 cv-mono text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--cv-surface-muted)] border border-[var(--cv-border)]">
-                              <Sparkles size={10} /> AI Summary
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={12} />{" "}
+                              {h.duration_seconds > 0
+                                ? formatDuration(h.duration_seconds)
+                                : "Session recorded"}
                             </span>
-                          )}
+                            {h.host_name && <span>Host: {h.host_name}</span>}
+                            <span className="inline-flex items-center gap-1">
+                              <Users size={12} /> {h.participant_count} participant
+                              {h.participant_count === 1 ? "" : "s"}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--cv-text-muted)]">
-                          <span className="inline-flex items-center gap-1">
-                            <Calendar size={12} /> {formatDate(h.started_at)}
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Clock size={12} />{" "}
-                            {h.duration_seconds > 0
-                              ? formatDuration(h.duration_seconds)
-                              : "Session recorded"}
-                          </span>
-                          {h.host_name && <span>Host: {h.host_name}</span>}
-                          <span className="inline-flex items-center gap-1">
-                            <Users size={12} /> {h.participant_count} participant
-                            {h.participant_count === 1 ? "" : "s"}
-                          </span>
-                        </div>
+                        {hasRecording && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenHistoryRecording(h.saved_meeting_id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-[var(--cv-accent)] text-white group-hover:bg-[var(--cv-accent-hover)] shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Play size={12} />
+                            Open Recording
+                          </button>
+                        )}
                       </div>
-                      {h.has_recording && h.saved_meeting_id && (
-                        <Link
-                          to={`/meeting/${h.saved_meeting_id}`}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-[var(--cv-accent)] text-white hover:bg-[var(--cv-accent-hover)] shrink-0"
-                        >
-                          <Play size={12} />
-                          Open Recording
-                        </Link>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )
             ) : filteredRecordings.length === 0 ? (
@@ -1093,14 +1194,22 @@ export default function MeetingLockerPage() {
                       ? "Set Smart Locker Password"
                       : passwordModalMode === "change"
                         ? "Change Locker Password"
-                        : "Set Locker Password"}
+                        : passwordModalMode === "open-verify"
+                          ? "Enter Locker Password"
+                          : passwordModalMode === "open-setup"
+                            ? "Create Locker Password"
+                            : "Set Locker Password"}
                   </h2>
                   <p className="text-xs text-[var(--cv-text-muted)]">
                     {passwordModalMode === "first-lock"
                       ? "Protect your recordings with a password before locking for the first time."
                       : passwordModalMode === "change"
                         ? "Verify your current password to update your Smart Locker password."
-                        : "Create a password (at least 6 characters) to protect your locked recordings."}
+                        : passwordModalMode === "open-verify"
+                          ? "Verify your Smart Locker password to open this recording."
+                          : passwordModalMode === "open-setup"
+                            ? "Create and confirm a password (at least 6 characters) before opening this recording."
+                            : "Create a password (at least 6 characters) to protect your locked recordings."}
                   </p>
                 </div>
               </div>
@@ -1115,10 +1224,10 @@ export default function MeetingLockerPage() {
             </div>
 
             <form onSubmit={handlePasswordModalSubmit} className="space-y-3">
-              {passwordModalMode === "change" && (
+              {(passwordModalMode === "change" || passwordModalMode === "open-verify") && (
                 <div>
                   <label className="block cv-mono text-[10px] uppercase tracking-wider text-[var(--cv-text-muted)] mb-1">
-                    Current Password
+                    {passwordModalMode === "open-verify" ? "Smart Locker Password" : "Current Password"}
                   </label>
                   <div className="relative">
                     <input
@@ -1128,14 +1237,18 @@ export default function MeetingLockerPage() {
                         setCurrentLockerPassword(e.target.value);
                         setPasswordModalError("");
                       }}
-                      placeholder="Enter current password"
+                      placeholder={
+                        passwordModalMode === "open-verify"
+                          ? "Enter Smart Locker password"
+                          : "Enter current password"
+                      }
                       autoFocus
                       className="w-full bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-[var(--cv-accent)]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowCurrentPw((prev) => !prev)}
-                      aria-label={showCurrentPw ? "Hide current password" : "Show current password"}
+                      aria-label={showCurrentPw ? "Hide password" : "Show password"}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] cursor-pointer"
                     >
                       {showCurrentPw ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -1144,48 +1257,52 @@ export default function MeetingLockerPage() {
                 </div>
               )}
 
-              <div>
-                <label className="block cv-mono text-[10px] uppercase tracking-wider text-[var(--cv-text-muted)] mb-1">
-                  {passwordModalMode === "change" ? "New Password" : "Password"}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showNewPw ? "text" : "password"}
-                    value={newLockerPassword}
-                    onChange={(e) => {
-                      setNewLockerPassword(e.target.value);
-                      setPasswordModalError("");
-                    }}
-                    placeholder="At least 6 characters"
-                    autoFocus={passwordModalMode !== "change"}
-                    className="w-full bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-[var(--cv-accent)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPw((prev) => !prev)}
-                    aria-label={showNewPw ? "Hide password" : "Show password"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] cursor-pointer"
-                  >
-                    {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-              </div>
+              {passwordModalMode !== "open-verify" && (
+                <>
+                  <div>
+                    <label className="block cv-mono text-[10px] uppercase tracking-wider text-[var(--cv-text-muted)] mb-1">
+                      {passwordModalMode === "change" ? "New Password" : "Password"}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showNewPw ? "text" : "password"}
+                        value={newLockerPassword}
+                        onChange={(e) => {
+                          setNewLockerPassword(e.target.value);
+                          setPasswordModalError("");
+                        }}
+                        placeholder="At least 6 characters"
+                        autoFocus={passwordModalMode !== "change"}
+                        className="w-full bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-[var(--cv-accent)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPw((prev) => !prev)}
+                        aria-label={showNewPw ? "Hide password" : "Show password"}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] cursor-pointer"
+                      >
+                        {showNewPw ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </div>
 
-              <div>
-                <label className="block cv-mono text-[10px] uppercase tracking-wider text-[var(--cv-text-muted)] mb-1">
-                  Confirm Password
-                </label>
-                <input
-                  type={showNewPw ? "text" : "password"}
-                  value={confirmLockerPassword}
-                  onChange={(e) => {
-                    setConfirmLockerPassword(e.target.value);
-                    setPasswordModalError("");
-                  }}
-                  placeholder="Re-enter password"
-                  className="w-full bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-xl px-3.5 py-2.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-[var(--cv-accent)]"
-                />
-              </div>
+                  <div>
+                    <label className="block cv-mono text-[10px] uppercase tracking-wider text-[var(--cv-text-muted)] mb-1">
+                      Confirm Password
+                    </label>
+                    <input
+                      type={showNewPw ? "text" : "password"}
+                      value={confirmLockerPassword}
+                      onChange={(e) => {
+                        setConfirmLockerPassword(e.target.value);
+                        setPasswordModalError("");
+                      }}
+                      placeholder="Re-enter password"
+                      className="w-full bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-xl px-3.5 py-2.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-[var(--cv-accent)]"
+                    />
+                  </div>
+                </>
+              )}
 
               {passwordModalError && (
                 <p role="alert" className="text-xs font-medium text-red-500">
@@ -1196,6 +1313,17 @@ export default function MeetingLockerPage() {
                 <p role="status" className="text-xs font-medium text-emerald-500">
                   {passwordModalSuccess}
                 </p>
+              )}
+
+              {passwordModalMode === "open-verify" && (
+                <div className="text-left pt-0.5">
+                  <a
+                    href={`${LOGIN_APP_URL}/dashboard?lockerAction=reset-password&theme=${encodeURIComponent(theme)}`}
+                    className="text-xs font-medium text-[var(--cv-accent)] hover:underline"
+                  >
+                    Forgot Locker password?
+                  </a>
+                </div>
               )}
 
               <div className="flex justify-end gap-2 pt-2">
@@ -1212,12 +1340,18 @@ export default function MeetingLockerPage() {
                   className="px-5 py-2 rounded-full bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {savingPassword
-                    ? "Saving..."
+                    ? passwordModalMode === "open-verify"
+                      ? "Verifying..."
+                      : "Saving..."
                     : passwordModalMode === "first-lock"
                       ? "Set Password & Lock"
                       : passwordModalMode === "change"
                         ? "Update Password"
-                        : "Save Password"}
+                        : passwordModalMode === "open-verify"
+                          ? "Verify & Open"
+                          : passwordModalMode === "open-setup"
+                            ? "Create Password & Open"
+                            : "Save Password"}
                 </button>
               </div>
             </form>

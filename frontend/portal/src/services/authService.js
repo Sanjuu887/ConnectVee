@@ -18,6 +18,9 @@ import {
   googleProvider,
   microsoftProvider,
 } from "../config/firebase";
+import { validateDisplayName } from "../utils/profile";
+
+export { validateDisplayName };
 
 const TERMINAL_TOKEN_ERROR_CODES = new Set([
   "auth/user-token-expired",
@@ -536,6 +539,42 @@ export const reauthenticateWithOAuth = async (providerId = "google.com") => {
       success: false,
       code: error?.code || "",
       message: getFirebaseAuthErrorMessage(error, "Could not verify your account identity."),
+    };
+  }
+};
+
+// Update the signed-in Firebase user's displayName and refresh ID token so the
+// updated "name" claim immediately propagates to Portal, Meeting, Smart Locker,
+// and backend room creation/participant displays without altering UID or email.
+export const updateUserDisplayName = async (newName, user = auth.currentUser) => {
+  const activeUser = user || auth.currentUser;
+  if (!activeUser) {
+    return {
+      success: false,
+      message: "Session expired. Please sign in again.",
+    };
+  }
+  const check = validateDisplayName(newName);
+  if (!check.valid) {
+    return { success: false, message: check.message };
+  }
+  try {
+    await updateProfile(activeUser, { displayName: check.value });
+    await activeUser.reload().catch(() => {});
+    const refreshedUser = auth.currentUser || activeUser;
+    await refreshedUser.getIdToken(true).catch(() => {});
+    return {
+      success: true,
+      user: refreshedUser,
+      displayName: check.value,
+      message: "Display name updated.",
+    };
+  } catch (error) {
+    logFirebaseAuthError("updateUserDisplayName", error);
+    return {
+      success: false,
+      code: error?.code || "",
+      message: getFirebaseAuthErrorMessage(error, "Could not update display name. Please try again."),
     };
   }
 };

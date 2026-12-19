@@ -1,7 +1,8 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { onIdTokenChanged } from "firebase/auth";
 import { auth } from "../config/firebase";
 import { getValidIdToken } from "../services/authService";
+import { buildUserProfileFromFirebaseUser } from "../utils/profile";
 
 const AuthContext = createContext();
 
@@ -38,21 +39,7 @@ export const AuthProvider = ({ children }) => {
 
         const activeUser = auth.currentUser || user;
         setCurrentUser(activeUser);
-
-        const names = activeUser.displayName?.split(" ") || ["User", ""];
-        const firstName = names[0] || "U";
-        const lastName = names.slice(1).join(" ");
-        const firstInitial = firstName[0] || "";
-        const lastInitial = lastName ? lastName[0] : "";
-        setUserProfile({
-          firstName,
-          lastName,
-          email: activeUser.email,
-          provider: activeUser.providerData[0]?.providerId || "email",
-          verified: Boolean(activeUser.emailVerified),
-          initials: (firstInitial + lastInitial).toUpperCase() || "U",
-          photoURL: activeUser.photoURL || null,
-        });
+        setUserProfile(buildUserProfileFromFirebaseUser(activeUser));
         setTokenReady(Boolean(validToken));
       } else {
         setCurrentUser(null);
@@ -67,11 +54,19 @@ export const AuthProvider = ({ children }) => {
     return unsubscribe;
   }, []);
 
+  const refreshUserProfile = useCallback((overrideUser = null) => {
+    const activeUser = overrideUser || auth.currentUser;
+    if (!activeUser) return;
+    setCurrentUser(activeUser);
+    setUserProfile(buildUserProfileFromFirebaseUser(activeUser));
+  }, []);
+
   const value = {
     currentUser,
     userProfile,
     tokenReady,
     loading,
+    refreshUserProfile,
   };
 
   return (

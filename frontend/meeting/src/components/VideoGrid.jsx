@@ -245,6 +245,7 @@ export default function VideoGrid({
                 key={p.id}
                 data-participant-id={uid}
                 data-recording-excluded={pExcluded ? "true" : undefined}
+                data-screen-share={pSharing ? "true" : undefined}
                 className={`relative w-full aspect-video rounded-[20px] overflow-hidden border transition-all duration-300 group ${
                   count === 4 ? "max-h-[min(36vh,360px)]" : "max-h-[min(64vh,520px)]"
                 }`}
@@ -309,6 +310,7 @@ export default function VideoGrid({
           ref={stageTileRef}
           data-participant-id={mainUid}
           data-recording-excluded={isMainExcluded ? "true" : undefined}
+          data-screen-share={isMainSharing ? "true" : undefined}
           className={`relative w-full aspect-video rounded-[22px] overflow-hidden border transition-all duration-300 ${
             isSolo
               ? "max-w-[min(780px,100%)] max-h-[min(520px,calc(100%-8px))]"
@@ -362,6 +364,7 @@ export default function VideoGrid({
                 key={p.id}
                 data-participant-id={pUid}
                 data-recording-excluded={pExcluded ? "true" : undefined}
+                data-screen-share={pSharing ? "true" : undefined}
                 className="relative shrink-0 w-[184px] sm:w-[210px] lg:w-full aspect-video rounded-2xl overflow-hidden border transition-all duration-200 group"
                 style={{
                   background: "var(--cv-tile-bg)",

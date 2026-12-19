@@ -604,7 +604,8 @@ async def save_meeting(
         video_filename = os.path.basename(filepath)
 
         cursor = conn.execute(
-            "INSERT INTO meetings (meeting_name, video_url, owner_uid) VALUES (?, ?, ?)",
+            """INSERT INTO meetings (meeting_name, video_url, owner_uid, created_at, date_time)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
             (meeting_name, video_filename, uid),
         )
         meeting_id = cursor.lastrowid
@@ -648,12 +649,12 @@ async def save_meeting(
 async def list_meetings(uid: str = Depends(unlocked_locker_uid)):
     """Return all saved meetings for the Meeting Locker page."""
     cur.execute(
-        """SELECT meeting_id, meeting_name, video_url, created_at, owner_uid = ?,
+        """SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?,
                   EXISTS(SELECT 1 FROM transcripts t WHERE t.meeting_id = meetings.meeting_id),
                   EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = meetings.meeting_id)
            FROM meetings WHERE owner_uid = ? OR meeting_id IN
            (SELECT meeting_id FROM meeting_shares WHERE recipient_uid = ?)
-           ORDER BY created_at DESC""", (uid, uid, uid)
+           ORDER BY COALESCE(created_at, date_time) DESC""", (uid, uid, uid)
     )
     rows = cur.fetchall()
     meetings = [
@@ -751,7 +752,7 @@ async def delete_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid
 async def get_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
     """Return full details of a single meeting (video, transcript, summary)."""
     cur.execute(
-        """SELECT meeting_id, meeting_name, video_url, created_at, owner_uid = ?
+        """SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?
            FROM meetings WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
            ))""", (uid, meeting_id, uid, uid),

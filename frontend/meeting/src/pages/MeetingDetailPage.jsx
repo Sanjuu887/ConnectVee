@@ -16,6 +16,9 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Sparkles,
+  Maximize2,
+  Minimize2,
   X,
 } from "lucide-react";
 import {
@@ -48,59 +51,80 @@ const LANGUAGES = {
 const formatSummaryText = (text) => {
   if (!text) return null;
   const lines = text.split("\n");
-  const elements = [];
+  const sections = [];
+  let current = { heading: null, items: [] };
+
+  const pushCurrent = () => {
+    if (current.heading || current.items.length > 0) {
+      sections.push(current);
+    }
+  };
 
   lines.forEach((line, index) => {
     const trimmedLine = line.trim();
-    if (!trimmedLine) {
-      elements.push(<br key={`br-${index}`} />);
-      return;
-    }
+    if (!trimmedLine) return;
+
     if (trimmedLine.startsWith("## ")) {
-      const headerText = trimmedLine.replace("## ", "");
+      const headerText = trimmedLine.replace(/^##\s+/, "").trim();
       if (headerText.toLowerCase() === "summary") return;
-      elements.push(
-        <div
-          key={`h-${index}`}
-          className="font-bold text-lg mt-4 mb-2 text-[var(--cv-text)]"
-        >
-          {headerText}
-        </div>,
-      );
+      pushCurrent();
+      current = { heading: headerText, items: [] };
       return;
     }
-    if (trimmedLine.startsWith("**") && trimmedLine.endsWith("**")) {
-      const boldText = trimmedLine.replace(/\*\*/g, "");
+
+    if (trimmedLine.startsWith("**") && trimmedLine.endsWith("**") && trimmedLine.length > 4) {
+      const boldText = trimmedLine.replace(/\*\*/g, "").trim();
       if (boldText.toLowerCase() === "summary") return;
-      elements.push(
-        <div
-          key={`b-${index}`}
-          className="font-bold text-lg mt-4 mb-2 text-[var(--cv-text)]"
-        >
-          {boldText}
-        </div>,
-      );
+      pushCurrent();
+      current = { heading: boldText, items: [] };
       return;
     }
+
     if (trimmedLine.startsWith("- ") || trimmedLine.startsWith("• ")) {
-      const bulletText = trimmedLine.substring(2);
-      elements.push(
-        <div
-          key={`li-${index}`}
-          className="pl-4 mb-1 relative before:content-['•'] before:absolute before:left-0 before:text-emerald-400"
-        >
-          {bulletText}
-        </div>,
-      );
+      current.items.push({ type: "bullet", key: `li-${index}`, text: trimmedLine.substring(2) });
       return;
     }
-    elements.push(
-      <div key={`p-${index}`} className="mb-2">
-        {trimmedLine}
-      </div>,
-    );
+
+    current.items.push({ type: "paragraph", key: `p-${index}`, text: trimmedLine });
   });
-  return elements;
+  pushCurrent();
+
+  return (
+    <div className="space-y-4">
+      {sections.map((section, sIdx) => (
+        <div
+          key={`sec-${sIdx}`}
+          className={
+            section.heading
+              ? "rounded-2xl bg-[var(--cv-surface-muted)]/70 border border-[var(--cv-border)] p-4 sm:p-5 space-y-2.5"
+              : "space-y-2.5"
+          }
+        >
+          {section.heading && (
+            <h3 className="cv-display text-sm sm:text-[15px] font-semibold text-[var(--cv-text)] tracking-tight pb-2 border-b border-[var(--cv-border)]">
+              {section.heading}
+            </h3>
+          )}
+          <div className="space-y-2 text-[13.5px] sm:text-sm leading-relaxed text-[var(--cv-text-muted)]">
+            {section.items.map((item) =>
+              item.type === "bullet" ? (
+                <div
+                  key={item.key}
+                  className="pl-4 relative before:content-[''] before:w-1.5 before:h-1.5 before:rounded-full before:absolute before:left-0 before:top-[0.6em] before:bg-[var(--cv-accent)]"
+                >
+                  {item.text}
+                </div>
+              ) : (
+                <p key={item.key} className="leading-relaxed">
+                  {item.text}
+                </p>
+              ),
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 };
 
 function parseTimestampSeconds(stamp = "") {
@@ -221,6 +245,7 @@ export default function MeetingDetailPage() {
   const [locking, setLocking] = useState(false);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState("summary");
+  const [isPanelExpanded, setIsPanelExpanded] = useState(false);
 
   const [selectedLanguage, setSelectedLanguage] = useState("en");
   const [translatedSummary, setTranslatedSummary] = useState("");
@@ -601,8 +626,14 @@ export default function MeetingDetailPage() {
       }
     };
     return (
-      <div className="min-h-screen w-full bg-[var(--cv-bg)] p-8 font-[Inter] text-[var(--cv-text)] flex items-center justify-center">
-        <div className="max-w-md w-full rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] p-8 text-center space-y-4">
+      <div
+        data-theme={theme}
+        className="min-h-screen w-full bg-[var(--cv-bg)] px-4 py-6 sm:px-6 md:px-10 md:py-8 font-[Inter] text-[var(--cv-text)] flex items-center justify-center"
+      >
+        <div
+          className="max-w-md w-full rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] p-8 text-center space-y-4"
+          style={{ boxShadow: "var(--cv-shadow)" }}
+        >
           <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]">
             <Lock size={22} />
           </div>
@@ -690,15 +721,21 @@ export default function MeetingDetailPage() {
 
   if (error || !meeting) {
     return (
-      <div className="min-h-screen w-full bg-[var(--cv-bg)] p-8 font-[Inter] text-[var(--cv-text)]">
-        <div className="max-w-4xl mx-auto">
+      <div
+        data-theme={theme}
+        className="min-h-screen w-full bg-[var(--cv-bg)] px-4 py-6 sm:px-6 md:px-10 md:py-8 font-[Inter] text-[var(--cv-text)]"
+      >
+        <div className="max-w-5xl mx-auto space-y-6">
           <button
             onClick={() => navigate("/locker")}
-            className="flex items-center gap-2 px-4 py-2 bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] rounded-lg text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] transition-all w-max mb-8 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] rounded-full text-xs font-semibold text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] transition-all cursor-pointer"
           >
-            <ArrowLeft size={16} /> Back
+            <ArrowLeft size={14} /> Back to Locker
           </button>
-          <div className="bg-red-500/10 border border-red-500/20 text-red-500 p-6 rounded-xl text-center">
+          <div
+            className="bg-[var(--cv-surface)] border border-red-500/25 text-red-500 p-8 rounded-[24px] text-center text-sm"
+            style={{ boxShadow: "var(--cv-shadow)" }}
+          >
             {error || "Meeting not found"}
           </div>
         </div>
@@ -726,187 +763,265 @@ export default function MeetingDetailPage() {
     });
   };
 
+  const isDark = theme === "dark";
+
   return (
-    <div className="min-h-screen w-full bg-[var(--cv-bg)] overflow-y-auto font-[Inter] text-[var(--cv-text)] p-6 md:p-8 transition-colors duration-200">
-      <div className="max-w-5xl mx-auto">
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8 border-b border-[var(--cv-border)] pb-8">
-          <div>
-            <div className="flex items-center gap-4 mb-4">
-              <ConnectVeeEmblem darkSurface={theme === "dark"} size={24} />
-              <span className="h-4 w-px bg-[var(--cv-border-strong)]" aria-hidden="true" />
-              <button
-                onClick={() => navigate("/locker")}
-                className="flex items-center gap-2 text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] transition-all text-sm cursor-pointer"
-              >
-                <ArrowLeft size={16} /> Back to Locker
-              </button>
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight mb-2">
-              {meeting.meeting_name}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 text-[var(--cv-text-muted)] text-sm">
-              <Calendar size={14} />
-              <span>{formatDate(meeting.created_at)}</span>
-              <span className="cv-mono text-[10.5px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface)]">
-                {meeting.video_url ? "Recording available" : "Not saved"}
-              </span>
-              <span className="cv-mono text-[10.5px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface)]">
-                {meeting.transcript ? "Transcript available" : "No transcript"}
-              </span>
-              <span className="cv-mono text-[10.5px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface)]">
-                {meeting.summary ? "Summary available" : "Summary pending"}
-              </span>
+    <div
+      data-theme={theme}
+      className="min-h-screen w-full bg-[var(--cv-bg)] overflow-y-auto font-[Inter] text-[var(--cv-text)] px-4 py-6 sm:px-6 md:px-10 md:py-8 transition-colors duration-250"
+    >
+      <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6">
+        {/* Top Workspace Header matching Smart Meeting Locker */}
+        <header
+          className="rounded-[24px] border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+          style={{ boxShadow: "var(--cv-shadow)" }}
+        >
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate("/locker")}
+              title="Back to Smart Meeting Locker"
+              aria-label="Back to Smart Meeting Locker"
+              className="w-10 h-10 flex items-center justify-center rounded-xl bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] transition-all text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] shrink-0 cursor-pointer"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h1 className="cv-display text-xl sm:text-2xl font-bold tracking-tight truncate">
+                  {meeting.meeting_name}
+                </h1>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[var(--cv-text-muted)] text-xs">
+                <span className="inline-flex items-center gap-1.5">
+                  <Calendar size={12} />
+                  <span>{formatDate(meeting.created_at)}</span>
+                </span>
+                <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface-muted)]">
+                  {meeting.video_url ? "Recording available" : "Not saved"}
+                </span>
+                <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface-muted)]">
+                  {meeting.transcript ? "Transcript available" : "No transcript"}
+                </span>
+                <span className="cv-mono text-[10px] px-2.5 py-0.5 rounded-full border border-[var(--cv-border)] bg-[var(--cv-surface-muted)]">
+                  {meeting.summary ? "Summary available" : "Summary pending"}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleLockClick}
-              title="Lock Smart Meeting Locker"
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] text-xs font-semibold text-[var(--cv-text)] cursor-pointer transition-colors"
-            >
-              <Lock size={14} style={{ color: "var(--cv-accent)" }} />
-              <span>Lock</span>
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-              className="w-10 h-10 flex items-center justify-center rounded-xl bg-[var(--cv-surface)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] text-[var(--cv-text-muted)] hover:text-[var(--cv-text)] cursor-pointer transition-colors"
-            >
-              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-            </button>
-            <div className="flex items-center gap-3 bg-[var(--cv-surface)] border border-[var(--cv-border)] rounded-xl p-2">
-              <div className="flex items-center gap-2 pl-2">
-                <Languages size={18} className="text-emerald-500" />
-                <span className="text-sm font-medium text-[var(--cv-text-muted)]">
-                  Language:
-                </span>
-              </div>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
+            <div className="inline-flex items-center gap-2 h-9 bg-[var(--cv-surface-muted)] border border-[var(--cv-border-strong)] rounded-full pl-3 pr-2">
+              <Languages size={14} style={{ color: "var(--cv-accent)" }} className="shrink-0" />
               <select
+                aria-label="Language"
                 value={selectedLanguage}
                 onChange={(e) => handleLanguageChange(e.target.value)}
                 disabled={translating}
-                className="bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-lg px-3 py-1.5 text-sm text-[var(--cv-text)] focus:outline-none focus:border-emerald-500/50 cursor-pointer disabled:opacity-50 min-w-35"
+                className="bg-transparent text-xs font-medium text-[var(--cv-text)] focus:outline-none cursor-pointer disabled:opacity-50 pr-1 max-w-[140px]"
               >
                 {Object.entries(LANGUAGES).map(([code, name]) => (
                   <option
                     key={code}
                     value={code}
-                    className="bg-[var(--cv-bg-elevated)] text-[var(--cv-text)]"
+                    className="bg-[var(--cv-surface)] text-[var(--cv-text)]"
                   >
                     {name}
                   </option>
                 ))}
               </select>
             </div>
+            <button
+              type="button"
+              onClick={handleLockClick}
+              title="Lock Smart Meeting Locker"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] text-xs font-semibold text-[var(--cv-text)] cursor-pointer transition-colors"
+            >
+              <Lock size={13} style={{ color: "var(--cv-accent)" }} />
+              <span>Lock</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${isDark ? "light" : "dark"} theme`}
+              className="w-9 h-9 flex items-center justify-center rounded-full bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] text-[var(--cv-text)] cursor-pointer transition-colors"
+            >
+              {isDark ? <Sun size={15} style={{ color: "var(--cv-accent)" }} /> : <Moon size={15} />}
+            </button>
+            <a
+              href={`${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`}
+              title="Go to ConnectVee Dashboard"
+              aria-label="Go to ConnectVee Dashboard"
+              className="hidden sm:flex items-center bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border)] hover:border-[var(--cv-border-strong)] rounded-full px-3 py-1.5 transition-colors"
+            >
+              <ConnectVeeEmblem darkSurface={isDark} size={20} />
+            </a>
           </div>
         </header>
 
         {meeting.is_owner && <ShareControls key={id} meetingId={id} />}
 
-        {meeting.video_url && (
-          <div className="bg-black border border-[var(--cv-border-strong)] rounded-2xl overflow-hidden mb-10 shadow-2xl">
-            <div className="bg-[var(--cv-bg-elevated)] px-4 py-3 flex items-center gap-2 border-b border-[var(--cv-border)]">
-              <PlaySquare size={16} className="text-emerald-500" />
-              <span className="text-xs font-semibold tracking-wider text-[var(--cv-text-muted)]">
-                RECORDING PLAYBACK
-              </span>
-            </div>
-            {mediaUrl ? (
-              <video
-                ref={videoRef}
-                src={mediaUrl}
-                controls
-                playsInline
-                onLoadedData={() => {
-                  mediaRetryCountRef.current = 0;
-                  setMediaError("");
-                }}
-                onTimeUpdate={(e) => setCurrentVideoSeconds(e.currentTarget.currentTime)}
-                onError={async () => {
-                  if (mediaRetryCountRef.current >= 1 || !meeting) {
-                    setMediaError("Could not load recording playback. Please refresh the page.");
-                    return;
-                  }
-                  mediaRetryCountRef.current += 1;
-                  const resumeAt = videoRef.current?.currentTime || 0;
-                  try {
-                    await ensureMediaTicket(meeting, { force: true });
-                    requestAnimationFrame(() => {
-                      if (videoRef.current && resumeAt > 0) {
-                        try {
-                          videoRef.current.currentTime = resumeAt;
-                        } catch {
-                          /* ignore */
-                        }
+        {/* Balanced 50/50 two-column layout: Video left, Summary / Transcript right */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 items-start">
+          {/* Left: Balanced medium-sized recording player (kept mounted via hidden when expanded) */}
+          {meeting.video_url && (
+            <section
+              aria-label="Recording playback"
+              className={`${
+                isPanelExpanded ? "hidden" : "block"
+              } lg:sticky lg:top-6 w-full rounded-2xl border border-[var(--cv-border-strong)] bg-[var(--cv-surface)] overflow-hidden`}
+              style={{ boxShadow: "var(--cv-shadow)" }}
+            >
+              <div className="px-4 py-2.5 flex items-center justify-between gap-2 bg-[var(--cv-surface-muted)] border-b border-[var(--cv-border)]">
+                <div className="flex items-center gap-2">
+                  <PlaySquare size={15} style={{ color: "var(--cv-accent)" }} />
+                  <span className="cv-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--cv-text-muted)]">
+                    Recording Playback
+                  </span>
+                </div>
+              </div>
+              <div className="bg-black w-full min-h-[240px] sm:min-h-[300px] lg:min-h-[360px] flex items-center justify-center">
+                {mediaUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={mediaUrl}
+                    controls
+                    playsInline
+                    onLoadedData={() => {
+                      mediaRetryCountRef.current = 0;
+                      setMediaError("");
+                    }}
+                    onTimeUpdate={(e) => setCurrentVideoSeconds(e.currentTarget.currentTime)}
+                    onError={async () => {
+                      if (mediaRetryCountRef.current >= 1 || !meeting) {
+                        setMediaError("Could not load recording playback. Please refresh the page.");
+                        return;
                       }
-                    });
-                  } catch {
-                    setMediaError("Recording playback authorization expired. Reopen this meeting from your Locker.");
-                  }
-                }}
-                className="w-full max-h-125 outline-none"
-              />
-            ) : (
-              <div className="px-4 py-10 text-center text-xs text-[var(--cv-text-muted)]">
-                {mediaError || "Preparing secure recording playback..."}
+                      mediaRetryCountRef.current += 1;
+                      const resumeAt = videoRef.current?.currentTime || 0;
+                      try {
+                        await ensureMediaTicket(meeting, { force: true });
+                        requestAnimationFrame(() => {
+                          if (videoRef.current && resumeAt > 0) {
+                            try {
+                              videoRef.current.currentTime = resumeAt;
+                            } catch {
+                              /* ignore */
+                            }
+                          }
+                        });
+                      } catch {
+                        setMediaError("Recording playback authorization expired. Reopen this meeting from your Locker.");
+                      }
+                    }}
+                    className="block w-full h-auto max-h-[65vh] object-contain outline-none"
+                  />
+                ) : (
+                  <div className="px-4 py-12 text-center text-xs text-slate-300">
+                    {mediaError || "Preparing secure recording playback..."}
+                  </div>
+                )}
               </div>
-            )}
-            {mediaError && mediaUrl && (
-              <div className="px-4 py-2 text-xs text-red-400 bg-red-500/10 border-t border-red-500/20">
-                {mediaError}
+              {mediaError && mediaUrl && (
+                <div className="px-4 py-2 text-xs text-red-500 bg-red-500/10 border-t border-red-500/20">
+                  {mediaError}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Right: Independently scrollable Summary & Transcript card with tabs & Full View toggle */}
+          <div
+            className={`${
+              !meeting.video_url || isPanelExpanded ? "lg:col-span-2" : ""
+            } bg-[var(--cv-surface)] border border-[var(--cv-border)] rounded-[24px] overflow-hidden flex flex-col min-h-[380px] lg:min-h-[412px] ${
+              isPanelExpanded ? "lg:max-h-[calc(100vh-9.5rem)]" : "lg:max-h-[calc(100vh-11rem)]"
+            }`}
+            style={{ boxShadow: "var(--cv-shadow)" }}
+          >
+            {/* Tabs pinned at top of right panel */}
+            <div className="px-5 py-3.5 border-b border-[var(--cv-border)] bg-[var(--cv-surface)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="inline-flex rounded-xl bg-[var(--cv-surface-muted)] border border-[var(--cv-border-strong)] p-1">
+                {[
+                  { id: "summary", label: "AI Summary", icon: Sparkles },
+                  { id: "transcript", label: "Full Transcript", icon: FileText },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleTabChange(tab.id)}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                        active
+                          ? "bg-[var(--cv-accent)] text-white shadow-xs"
+                          : "text-[var(--cv-text-muted)] hover:text-[var(--cv-text)]"
+                      }`}
+                    >
+                      <Icon size={13} />
+                      {tab.label}
+                    </button>
+                  );
+                })}
               </div>
-            )}
-          </div>
-        )}
+              {meeting.video_url && (
+                <button
+                  type="button"
+                  onClick={() => setIsPanelExpanded((prev) => !prev)}
+                  title={isPanelExpanded ? "Return to split layout" : "Expand Summary & Transcript"}
+                  aria-label={isPanelExpanded ? "Return to split layout" : "Expand Summary and Transcript to full view"}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[var(--cv-surface-muted)] hover:bg-[var(--cv-surface-hover)] border border-[var(--cv-border-strong)] text-xs font-semibold text-[var(--cv-text)] cursor-pointer transition-colors"
+                >
+                  {isPanelExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                  <span>{isPanelExpanded ? "Split View" : "Full View"}</span>
+                </button>
+              )}
+            </div>
 
-        <div className="flex items-center gap-2 mb-6 border-b border-[var(--cv-border)]">
-          <button
-            onClick={() => handleTabChange("summary")}
-            className="px-6 py-3 text-sm font-semibold transition-colors relative cursor-pointer"
-            style={{ color: activeTab === "summary" ? "var(--cv-accent)" : "var(--cv-text-muted)" }}
-          >
-            AI Summary
-            {activeTab === "summary" && (
-              <div className="absolute bottom-0 left-0 w-full h-0.5" style={{ background: "var(--cv-accent)" }} />
-            )}
-          </button>
-          <button
-            onClick={() => handleTabChange("transcript")}
-            className="px-6 py-3 text-sm font-semibold transition-colors relative cursor-pointer"
-            style={{ color: activeTab === "transcript" ? "var(--cv-accent)" : "var(--cv-text-muted)" }}
-          >
-            Full Transcript
-            {activeTab === "transcript" && (
-              <div className="absolute bottom-0 left-0 w-full h-0.5" style={{ background: "var(--cv-accent)" }} />
-            )}
-          </button>
-        </div>
-
-        <div className="bg-[var(--cv-surface)] border border-[var(--cv-border)] rounded-2xl p-6 md:p-8 min-h-75 shadow-sm">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
           {translateError && (
-            <div className="mb-4 px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-500 text-sm flex items-center justify-between">
+            <div className="mb-5 px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-500 text-xs sm:text-sm flex items-center justify-between gap-3">
               <span>{translateError}</span>
               <button
+                type="button"
                 onClick={() => setTranslateError("")}
-                className="ml-2 hover:opacity-75 cursor-pointer"
+                aria-label="Dismiss error"
+                className="p-0.5 hover:opacity-75 cursor-pointer shrink-0"
               >
-                ✕
+                <X size={14} />
               </button>
             </div>
           )}
           {activeTab === "summary" && (
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-                <h2 className="text-xl font-semibold flex items-center gap-2">
-                  <FileText size={20} className="text-emerald-500" /> Executive
-                  Summary
-                </h2>
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[var(--cv-border)]">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center border shrink-0"
+                    style={{
+                      background: "var(--cv-accent-soft)",
+                      borderColor: "var(--cv-border)",
+                      color: "var(--cv-accent)",
+                    }}
+                  >
+                    <Sparkles size={16} />
+                  </div>
+                  <div>
+                    <h2 className="cv-display text-base sm:text-lg font-bold tracking-tight leading-tight">
+                      Executive Summary
+                    </h2>
+                    <p className="text-[11px] text-[var(--cv-text-muted)]">
+                      Structured highlights generated from the session transcript
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   {translating && (
-                    <span className="text-xs font-medium text-emerald-500 animate-pulse bg-emerald-500/10 px-3 py-1 rounded-full">
+                    <span
+                      className="text-xs font-medium animate-pulse px-3 py-1 rounded-full"
+                      style={{ background: "var(--cv-accent-soft)", color: "var(--cv-accent)" }}
+                    >
                       Translating...
                     </span>
                   )}
@@ -915,7 +1030,7 @@ export default function MeetingDetailPage() {
                       type="button"
                       onClick={handleRegenerateSummary}
                       disabled={regenerating}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--cv-surface-muted)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)] disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[var(--cv-surface-muted)] border border-[var(--cv-border-strong)] text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] disabled:opacity-50 cursor-pointer transition-colors"
                     >
                       <RefreshCw size={13} className={regenerating ? "animate-spin" : ""} />
                       {regenerating ? "Regenerating..." : "Regenerate Summary"}
@@ -925,7 +1040,7 @@ export default function MeetingDetailPage() {
                     <button
                       type="button"
                       onClick={() => downloadTextFile(`${meeting.meeting_name || "meeting"}-summary.md`, displaySummary)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--cv-surface-muted)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[var(--cv-surface-muted)] border border-[var(--cv-border-strong)] text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] cursor-pointer transition-colors"
                     >
                       <Download size={13} /> Export .md
                     </button>
@@ -934,24 +1049,22 @@ export default function MeetingDetailPage() {
               </div>
 
               {displaySummary ? (
-                <div className="text-[var(--cv-text-muted)] leading-relaxed space-y-2">
-                  {formatSummaryText(displaySummary)}
-                </div>
+                <div className="max-w-none">{formatSummaryText(displaySummary)}</div>
               ) : !meeting.transcript && pollCycles >= 2 ? (
-                <div className="text-center py-10 space-y-3">
-                  <p className="font-medium text-sm text-[var(--cv-text)]">
+                <div className="text-center py-10 space-y-2.5">
+                  <p className="font-semibold text-sm text-[var(--cv-text)]">
                     Summary cannot be generated yet
                   </p>
-                  <p className="text-xs text-[var(--cv-text-muted)] max-w-md mx-auto">
+                  <p className="text-xs text-[var(--cv-text-muted)] max-w-md mx-auto leading-relaxed">
                     No usable spoken or captioned transcript was recorded for this session.
                   </p>
                 </div>
               ) : pollCycles >= 4 ? (
                 <div className="text-center py-10 space-y-3">
-                  <p className="font-medium text-sm text-[var(--cv-text)]">
+                  <p className="font-semibold text-sm text-[var(--cv-text)]">
                     Summary generation is still pending
                   </p>
-                  <p className="text-xs text-[var(--cv-text-muted)]">
+                  <p className="text-xs text-[var(--cv-text-muted)] max-w-md mx-auto leading-relaxed">
                     Use Retry Summary to generate the executive overview from the saved transcript.
                   </p>
                   {meeting.is_owner && (
@@ -959,8 +1072,7 @@ export default function MeetingDetailPage() {
                       type="button"
                       onClick={handleRegenerateSummary}
                       disabled={regenerating}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer"
-                      style={{ background: "var(--cv-accent)", color: "var(--cv-accent-contrast)" }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-white transition-colors"
                     >
                       <RefreshCw size={13} className={regenerating ? "animate-spin" : ""} />
                       {regenerating ? "Generating..." : "Retry Summary"}
@@ -968,15 +1080,15 @@ export default function MeetingDetailPage() {
                   )}
                 </div>
               ) : (
-                <div className="text-center py-12 flex flex-col items-center gap-4">
-                  <span className="relative flex h-10 w-10">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60"></span>
-                    <span className="relative inline-flex rounded-full h-10 w-10 bg-emerald-500"></span>
+                <div className="text-center py-12 flex flex-col items-center gap-3.5">
+                  <span className="relative flex h-9 w-9">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-50" style={{ background: "var(--cv-accent)" }}></span>
+                    <span className="relative inline-flex rounded-full h-9 w-9" style={{ background: "var(--cv-accent)" }}></span>
                   </span>
-                  <div className="text-emerald-500 font-medium tracking-wide">
+                  <div className="font-semibold text-sm" style={{ color: "var(--cv-accent)" }}>
                     AI is Generating Summary...
                   </div>
-                  <div className="text-[var(--cv-text-muted)] text-sm">
+                  <div className="text-[var(--cv-text-muted)] text-xs">
                     This usually takes 10 to 30 seconds after a meeting ends.
                   </div>
                 </div>
@@ -986,11 +1098,29 @@ export default function MeetingDetailPage() {
 
           {activeTab === "transcript" && (
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 className="cv-display text-xl font-semibold flex items-center gap-2">
-                  <FileText size={20} style={{ color: "var(--cv-accent)" }} /> Full
-                  Transcript
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[var(--cv-border)]">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-9 h-9 rounded-xl flex items-center justify-center border shrink-0"
+                    style={{
+                      background: "var(--cv-accent-soft)",
+                      borderColor: "var(--cv-border)",
+                      color: "var(--cv-accent)",
+                    }}
+                  >
+                    <FileText size={16} />
+                  </div>
+                  <div>
+                    <h2 className="cv-display text-base sm:text-lg font-bold tracking-tight leading-tight">
+                      Full Transcript
+                    </h2>
+                    <p className="text-[11px] text-[var(--cv-text-muted)]">
+                      {meeting.video_url
+                        ? "Click any timestamp to jump directly to that moment"
+                        : "Timestamped record of the session"}
+                    </p>
+                  </div>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {displayTranscript && (
                     <div className="relative">
@@ -1001,7 +1131,7 @@ export default function MeetingDetailPage() {
                         onChange={(e) => setTranscriptSearch(e.target.value)}
                         placeholder="Search transcript..."
                         aria-label="Search transcript"
-                        className="cv-input rounded-full pl-8 pr-3 py-1.5 text-xs w-48"
+                        className="bg-[var(--cv-input-bg)] border border-[var(--cv-border-strong)] rounded-full pl-8 pr-3 py-1.5 text-xs w-44 sm:w-52 text-[var(--cv-text)] placeholder:text-[var(--cv-text-subtle)] focus:outline-none focus:border-[var(--cv-accent)] transition-colors"
                       />
                     </div>
                   )}
@@ -1014,7 +1144,7 @@ export default function MeetingDetailPage() {
                     <button
                       type="button"
                       onClick={() => downloadTextFile(`${meeting.meeting_name || "meeting"}-transcript.txt`, displayTranscript)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--cv-surface-muted)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[var(--cv-surface-muted)] border border-[var(--cv-border-strong)] text-[var(--cv-text)] hover:bg-[var(--cv-surface-hover)] cursor-pointer transition-colors"
                     >
                       <Download size={13} /> Export .txt
                     </button>
@@ -1023,7 +1153,7 @@ export default function MeetingDetailPage() {
               </div>
 
               {displayTranscript ? (
-                <div className="bg-[var(--cv-bg-elevated)] rounded-xl p-6 max-h-150 overflow-y-auto border border-[var(--cv-border)]">
+                <div className="bg-[var(--cv-surface-muted)]/60 rounded-2xl p-4 sm:p-5 border border-[var(--cv-border)]">
                   {formatTranscriptText(
                     transcriptSearch.trim()
                       ? displayTranscript
@@ -1061,6 +1191,8 @@ export default function MeetingDetailPage() {
               )}
             </div>
           )}
+            </div>
+          </div>
         </div>
       </div>
 

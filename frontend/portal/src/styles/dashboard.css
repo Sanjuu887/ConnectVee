@@ -163,3 +163,25 @@
   border-color: var(--dash-accent);
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
 }
+
+.cv-dash-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dash-border-strong) transparent;
+}
+
+.cv-dash-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cv-dash-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cv-dash-scroll::-webkit-scrollbar-thumb {
+  background: var(--dash-border-strong);
+  border-radius: 999px;
+}
+
+.cv-dash-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--dash-subtle);
+}

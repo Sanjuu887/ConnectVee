@@ -45,6 +45,8 @@ import {
   resendVerificationEmail,
   reauthenticateWithAccountPassword,
   reauthenticateWithOAuth,
+  updateUserDisplayName,
+  validateDisplayName,
 } from "../../services/authService";
 import { ConnectVeeEmblem } from "../landing/CinematicNavbar";
 import DashboardInfinityBadge from "./DashboardInfinityBadge";
@@ -57,6 +59,11 @@ import {
   buildMeetingAppUrl,
   isSecureTokenTarget,
 } from "../../config/networkConfig";
+import {
+  formatDateOnly as formatLocalDateOnly,
+  formatTimeOnly as formatLocalTimeOnly,
+  parseMeetingTimestamp,
+} from "../../utils/dateTime";
 import "../../styles/dashboard.css";
 
 function formatServiceError(err, fallback, unreachableMessage) {
@@ -91,7 +98,8 @@ function Modal({ onClose, maxWidth = "max-w-md", children }) {
 
 function getMeetingStatus(dateStr, now, durationMinutes = 60) {
   if (!dateStr) return { label: "Scheduled", tone: "neutral", expired: false };
-  const start = new Date(dateStr).getTime();
+  const parsed = parseMeetingTimestamp(dateStr);
+  const start = parsed ? parsed.getTime() : NaN;
   if (Number.isNaN(start)) return { label: "Scheduled", tone: "neutral", expired: false };
   const duration = Math.max(30, Number(durationMinutes) || 60);
   const diffMin = (start - now.getTime()) / 60000;
@@ -153,7 +161,7 @@ function writeSeenMeetingIds(uid, ids) {
 
 const Dashboard = () => {
   const navigate = useNavigate();
-  const { currentUser, userProfile, tokenReady, loading: authLoading } = useAuth();
+  const { currentUser, userProfile, tokenReady, loading: authLoading, refreshUserProfile } = useAuth();
   const { theme, toggleTheme, setTheme } = useTheme();
   const isLight = theme === "light";
 
@@ -220,6 +228,10 @@ const Dashboard = () => {
   const [resetLockerError, setResetLockerError] = useState("");
   const [resetLockerSuccess, setResetLockerSuccess] = useState("");
   const [resettingLockerPw, setResettingLockerPw] = useState(false);
+  const [profileNameInput, setProfileNameInput] = useState("");
+  const [profileNameError, setProfileNameError] = useState("");
+  const [profileNameSuccess, setProfileNameSuccess] = useState("");
+  const [savingProfileName, setSavingProfileName] = useState(false);
   const [loadingRecent, setLoadingRecent] = useState(false);
   const [recentError, setRecentError] = useState("");
   const [showDeviceModal, setShowDeviceModal] = useState(false);
@@ -1098,6 +1110,44 @@ const Dashboard = () => {
     navigate("/signin");
   };
 
+  const handleSaveDisplayName = async (e) => {
+    e.preventDefault();
+    setProfileNameError("");
+    setProfileNameSuccess("");
+    const check = validateDisplayName(profileNameInput);
+    if (!check.valid) {
+      setProfileNameError(check.message);
+      return;
+    }
+    if (check.value === displayName) {
+      setProfileNameSuccess("Your display name is already up to date.");
+      return;
+    }
+    setSavingProfileName(true);
+    try {
+      const result = await updateUserDisplayName(check.value, currentUser);
+      if (!result.success) {
+        setProfileNameError(result.message || "Could not update display name.");
+        return;
+      }
+      refreshUserProfile(result.user);
+      setProfileNameInput(result.displayName);
+      setProfileNameSuccess(result.message || "Display name updated.");
+    } finally {
+      setSavingProfileName(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showAccountModal) {
+      setProfileNameInput(displayName);
+      setProfileNameError("");
+      setProfileNameSuccess("");
+    }
+    // Reset only when opening the modal so saving a new name keeps the success notice visible.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAccountModal]);
+
   const copyText = (val, kind) => {
     navigator.clipboard.writeText(val).then(() => {
       setCopiedRoomId(kind);
@@ -1108,22 +1158,9 @@ const Dashboard = () => {
   const firstName =
     userProfile?.firstName || storedUser.firstName || displayName.split(" ")[0];
 
-  const formatDateOnly = (dateStr) => {
-    if (!dateStr) return "";
-    return new Date(dateStr).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-  };
+  const formatDateOnly = (dateStr) => formatLocalDateOnly(dateStr, localTimeZone);
 
-  const formatTimeOnly = (dateStr) => {
-    if (!dateStr) return "";
-    return new Date(dateStr).toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
+  const formatTimeOnly = (dateStr) => formatLocalTimeOnly(dateStr, localTimeZone);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredScheduled = scheduledMeetings.filter(
@@ -1814,7 +1851,7 @@ const Dashboard = () => {
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-3 max-h-[396px] sm:max-h-[288px] overflow-y-auto pr-1.5 cv-dash-scroll">
                     {visibleScheduled.map((item) => {
                       const status = getMeetingStatus(item.dateTime, currentTime, item.durationMinutes);
                       const hostLabel = item.organizer?.name || displayName;
@@ -1855,7 +1892,7 @@ const Dashboard = () => {
                               <span className="inline-flex items-center gap-1.5">
                                 <LuClock className="w-3.5 h-3.5" />
                                 {formatDateOnly(item.dateTime)} · {formatTimeOnly(item.dateTime)}
-                                {item.timeZone ? ` (${item.timeZone})` : ""}
+                                {localTimeZone ? ` (${localTimeZone})` : ""}
                                 {item.durationMinutes ? ` · ${item.durationMinutes}m` : ""}
                               </span>
                               <span>Host: {hostLabel}</span>
@@ -1954,48 +1991,48 @@ const Dashboard = () => {
             </div>
 
             {/* Recent Activity */}
-            {activeNav === "overview" && (
+            {activeNav === "overview" && (() => {
+              const historyRecordedIds = new Set(
+                visibleHistory
+                  .filter((h) => h.has_recording && h.saved_meeting_id)
+                  .map((h) => String(h.saved_meeting_id)),
+              );
+              const dedupedRecent = visibleRecent.filter(
+                (m) => !historyRecordedIds.has(String(m.meeting_id)),
+              );
+              const totalActivityCount = visibleHistory.length + dedupedRecent.length;
+              return (
               <section className="lg:col-span-5 cv-dash-card rounded-[24px] p-5 sm:p-6">
-                <div className="flex items-center justify-between gap-3 mb-5">
-                  <div>
+                <div className="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3 mb-4">
+                  <div className="min-w-0">
                     <h2 className="cv-dash-display text-[19px] font-medium tracking-[-0.02em]">
                       Recent Activity
                     </h2>
                     <p className="text-xs text-[var(--dash-muted)] mt-0.5">
-                      Recent meetings, recordings &amp; Smart Locker.
+                      Recent meetings &amp; recordings.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {!lockerLocked && !loadingRecent && (visibleHistory.length > 0 || visibleRecent.length > 0) && (
+                    {!lockerLocked && !loadingRecent && totalActivityCount > 0 && (
                       <button
                         type="button"
                         onClick={() =>
                           setActivityConfirm({
                             mode: "clearAll",
-                            count: visibleHistory.length + visibleRecent.length,
+                            count: totalActivityCount,
                           })
                         }
                         title="Clear Recent Activity list"
-                        className="px-2.5 py-1.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:border-[var(--dash-danger)]/40 hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors inline-flex items-center gap-1"
+                        className="h-8 px-2.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:border-[var(--dash-danger)]/40 hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors inline-flex items-center gap-1"
                       >
                         <LuTrash2 className="w-3.5 h-3.5" />
                         <span>Clear All</span>
                       </button>
                     )}
-                    {!lockerLocked && (
-                      <button
-                        type="button"
-                        onClick={handleLockLocker}
-                        title="Lock Smart Meeting Locker"
-                        className="p-1.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer transition-colors"
-                      >
-                        <LuLock className="w-3.5 h-3.5" />
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => openMeetingApp(`${MEETING_APP_URL}/locker`)}
-                      className="px-3 py-1.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors"
+                      className="h-8 px-3 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors inline-flex items-center"
                     >
                       Open Locker
                     </button>
@@ -2088,7 +2125,7 @@ const Dashboard = () => {
                       </button>
                     )}
                   </div>
-                ) : recentError && visibleRecent.length === 0 && visibleHistory.length === 0 ? null : (visibleRecent.length === 0 && visibleHistory.length === 0) ? (
+                ) : recentError && totalActivityCount === 0 ? null : totalActivityCount === 0 ? (
                   <div className="py-10 text-center rounded-2xl border border-dashed border-[var(--dash-border-strong)] bg-[var(--dash-surface-subtle)] px-4">
                     <p className="text-xs font-medium text-[var(--dash-muted)]">
                       {normalizedQuery
@@ -2097,72 +2134,97 @@ const Dashboard = () => {
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
-                    {visibleHistory.map((h) => (
+                  <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1.5 cv-dash-scroll">
+                    {visibleHistory.map((h) => {
+                      const hasRecording = Boolean(h.has_recording && h.saved_meeting_id);
+                      return (
                         <div
                           key={`hist-${h.history_id}`}
-                          className="w-full rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] p-3.5 flex items-center justify-between gap-3 group"
+                          className={`w-full rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] px-3.5 py-3 flex items-center justify-between gap-2 transition-colors group ${
+                            hasRecording
+                              ? "hover:border-[var(--dash-accent)]"
+                              : "hover:border-[var(--dash-border-strong)]"
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold truncate">{h.meeting_name}</div>
-                            <div className="mt-0.5 text-[11px] text-[var(--dash-muted)]">
-                              {formatDateOnly(h.started_at)}
-                              {h.duration_seconds > 0 ? ` · ${Math.floor(h.duration_seconds / 60)}m ${h.duration_seconds % 60}s` : ""}
-                              {` · ${h.attendance_status}`}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {h.has_recording && h.saved_meeting_id ? (
-                              <button
-                                type="button"
-                                onClick={() => openMeetingApp(`${MEETING_APP_URL}/meeting/${h.saved_meeting_id}`)}
-                                className="cv-dash-mono text-[9.5px] uppercase px-2.5 py-1 rounded-full bg-[var(--dash-success-soft)] text-[var(--dash-success)] cursor-pointer shrink-0"
-                              >
+                          {hasRecording ? (
+                            <button
+                              type="button"
+                              onClick={() => openMeetingApp(`${MEETING_APP_URL}/meeting/${h.saved_meeting_id}`)}
+                              className="flex-1 min-w-0 text-left cursor-pointer flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="text-[13.5px] font-semibold leading-snug truncate">
+                                  {h.meeting_name}
+                                </div>
+                                <div className="text-[11px] text-[var(--dash-muted)] tabular-nums truncate">
+                                  {h.started_at ? `${formatDateOnly(h.started_at)} · ${formatTimeOnly(h.started_at)}` : ""}
+                                  {h.duration_seconds > 0 ? ` · ${Math.floor(h.duration_seconds / 60)}m ${h.duration_seconds % 60}s` : ""}
+                                  {` · ${h.attendance_status}`}
+                                </div>
+                              </div>
+                              <span className="cv-dash-mono text-[9.5px] font-medium uppercase px-2.5 py-1 rounded-full bg-[var(--dash-success-soft)] text-[var(--dash-success)] group-hover:opacity-85 shrink-0 transition-opacity">
                                 Recorded
-                              </button>
-                            ) : (
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="flex-1 min-w-0 flex items-center justify-between gap-3">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="text-[13.5px] font-semibold leading-snug truncate">
+                                  {h.meeting_name}
+                                </div>
+                                <div className="text-[11px] text-[var(--dash-muted)] tabular-nums truncate">
+                                  {h.started_at ? `${formatDateOnly(h.started_at)} · ${formatTimeOnly(h.started_at)}` : ""}
+                                  {h.duration_seconds > 0 ? ` · ${Math.floor(h.duration_seconds / 60)}m ${h.duration_seconds % 60}s` : ""}
+                                  {` · ${h.attendance_status}`}
+                                </div>
+                              </div>
                               <span className="cv-dash-mono text-[9.5px] uppercase px-2.5 py-1 rounded-full bg-[var(--dash-surface)] border border-[var(--dash-border)] text-[var(--dash-muted)] shrink-0">
                                 Not recorded
                               </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActivityConfirm({
-                                  mode: "single",
-                                  itemType: "history",
-                                  id: h.history_id,
-                                  title: h.meeting_name || "Activity item",
-                                })
-                              }
-                              title="Remove from Recent Activity"
-                              aria-label={`Remove ${h.meeting_name || "activity item"} from Recent Activity`}
-                              className="p-1.5 rounded-full text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors"
-                            >
-                              <LuX className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActivityConfirm({
+                                mode: "single",
+                                itemType: "history",
+                                id: h.history_id,
+                                title: h.meeting_name || "Activity item",
+                              })
+                            }
+                            title="Remove from Recent Activity"
+                            aria-label={`Remove ${h.meeting_name || "activity item"} from Recent Activity`}
+                            className="w-7 h-7 flex items-center justify-center rounded-full text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors shrink-0"
+                          >
+                            <LuX className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                      ))}
-                    {visibleRecent.map((m) => (
+                      );
+                    })}
+                    {dedupedRecent.map((m) => (
                       <div
                         key={m.meeting_id}
-                        className="w-full rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] hover:border-[var(--dash-accent)] p-3.5 transition-all flex items-center justify-between gap-2 group"
+                        className="w-full rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] hover:border-[var(--dash-accent)] px-3.5 py-3 transition-colors flex items-center justify-between gap-2 group"
                       >
                         <button
                           type="button"
                           onClick={() => openMeetingApp(`${MEETING_APP_URL}/meeting/${m.meeting_id}`)}
                           className="flex-1 min-w-0 text-left cursor-pointer flex items-center justify-between gap-3"
                         >
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold truncate">{m.meeting_name}</div>
-                            <div className="mt-0.5 text-xs text-[var(--dash-muted)]">
-                              {formatDateOnly(m.date_time || m.created_at)}
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-[13.5px] font-semibold leading-snug truncate">
+                              {m.meeting_name}
+                            </div>
+                            <div className="text-[11px] text-[var(--dash-muted)] tabular-nums truncate">
+                              {(m.date_time || m.created_at)
+                                ? `${formatDateOnly(m.date_time || m.created_at)} · ${formatTimeOnly(m.date_time || m.created_at)}`
+                                : ""}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span
-                              className={`cv-dash-mono text-[9.5px] uppercase px-2 py-0.5 rounded-full ${
+                              className={`cv-dash-mono text-[9.5px] font-medium uppercase px-2.5 py-1 rounded-full ${
                                 m.is_owner
                                   ? "bg-[var(--dash-accent-soft)] text-[var(--dash-accent)]"
                                   : "bg-[var(--dash-success-soft)] text-[var(--dash-success)]"
@@ -2170,7 +2232,7 @@ const Dashboard = () => {
                             >
                               {m.is_owner ? "Owner" : "Shared"}
                             </span>
-                            <LuPlay className="w-3.5 h-3.5 text-[var(--dash-subtle)]" />
+                            <LuPlay className="w-3.5 h-3.5 text-[var(--dash-subtle)] group-hover:text-[var(--dash-accent)] transition-colors" />
                           </div>
                         </button>
                         <button
@@ -2185,7 +2247,7 @@ const Dashboard = () => {
                           }
                           title="Remove from Recent Activity"
                           aria-label={`Remove ${m.meeting_name || "saved meeting"} from Recent Activity`}
-                          className="p-1.5 rounded-full text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors shrink-0"
+                          className="w-7 h-7 flex items-center justify-center rounded-full text-[var(--dash-muted)] hover:text-[var(--dash-danger)] hover:bg-[var(--dash-danger-soft)] cursor-pointer transition-colors shrink-0"
                         >
                           <LuX className="w-3.5 h-3.5" />
                         </button>
@@ -2194,7 +2256,8 @@ const Dashboard = () => {
                   </div>
                 )}
               </section>
-            )}
+              );
+            })()}
           </div>
         </main>
       </div>
@@ -2733,6 +2796,52 @@ const Dashboard = () => {
                   <div className="text-xs text-[var(--dash-muted)] truncate">{email}</div>
                 </div>
               </div>
+              <form
+                onSubmit={handleSaveDisplayName}
+                className="p-3.5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-2.5"
+              >
+                <label
+                  htmlFor="cv-profile-display-name"
+                  className="block cv-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-muted)]"
+                >
+                  Display Name
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="cv-profile-display-name"
+                    type="text"
+                    value={profileNameInput}
+                    maxLength={50}
+                    onChange={(e) => {
+                      setProfileNameInput(e.target.value);
+                      if (profileNameError) setProfileNameError("");
+                      if (profileNameSuccess) setProfileNameSuccess("");
+                    }}
+                    placeholder="Enter your display name"
+                    className="cv-dash-input flex-1 px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingProfileName}
+                    className="cv-dash-primary-btn px-4 py-2 text-xs shrink-0"
+                  >
+                    {savingProfileName ? "Saving..." : "Save Name"}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--dash-subtle)]">
+                  Shown across Portal, Smart Locker, and meetings you create or join. Your account email and UID remain unchanged.
+                </p>
+                {profileNameError && (
+                  <p role="alert" className="text-[11px] font-medium text-[var(--dash-danger)]">
+                    {profileNameError}
+                  </p>
+                )}
+                {profileNameSuccess && (
+                  <p role="status" className="text-[11px] font-medium text-[var(--dash-success)]">
+                    {profileNameSuccess}
+                  </p>
+                )}
+              </form>
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)]">
                   <div className="text-[var(--dash-subtle)] mb-1">Provider</div>
