@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { LuX } from "react-icons/lu";
 
-import { AI_BACKEND_URL } from "../../config/networkConfig";
+import { buildAiBackendUrl } from "../../config/networkConfig";
 
 export default function ContactBand({ open, onClose }) {
   const [formData, setFormData] = useState({ name: "", email: "", message: "" });
@@ -28,11 +28,17 @@ export default function ContactBand({ open, onClose }) {
     setStatus("sending");
     setErrorMsg("");
     try {
-      const res = await fetch(`${AI_BACKEND_URL}/api/feedback`, {
+      const res = await fetch(buildAiBackendUrl("/api/feedback"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          "Feedback service returned an unexpected response. Verify VITE_AI_BACKEND_URL points to the AI Assistant service.",
+        );
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || "Unable to send message right now.");

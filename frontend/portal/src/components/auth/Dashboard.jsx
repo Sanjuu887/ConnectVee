@@ -50,9 +50,11 @@ import { ConnectVeeEmblem } from "../landing/CinematicNavbar";
 import DashboardInfinityBadge from "./DashboardInfinityBadge";
 import ConnectVeeLoader from "../common/ConnectVeeLoader";
 import {
-  AI_BACKEND_URL,
   BACKEND_URL,
   MEETING_APP_URL,
+  buildAiBackendUrl,
+  buildBackendUrl,
+  buildMeetingAppUrl,
   isSecureTokenTarget,
 } from "../../config/networkConfig";
 import "../../styles/dashboard.css";
@@ -357,7 +359,13 @@ const Dashboard = () => {
     setLoadingSchedule(true);
     setScheduleListError("");
     try {
-      const res = await fetchWithAuth(`${AI_BACKEND_URL}/api/schedule`);
+      const res = await fetchWithAuth(buildAiBackendUrl("/api/schedule"));
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          "Schedule service returned an unexpected response. Verify VITE_AI_BACKEND_URL points to the AI Assistant service.",
+        );
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `Unable to load schedule (${res.status})`);
@@ -382,8 +390,11 @@ const Dashboard = () => {
     setLoadingRecent(true);
     setRecentError("");
     try {
-      const statusRes = await fetchWithAuth(`${BACKEND_URL}/locker/status`).catch(() => null);
-      if (statusRes?.ok) {
+      const lockerStatusUrl = buildBackendUrl("/locker/status");
+      const meetingsUrl = buildBackendUrl("/meetings");
+      const historyUrl = buildBackendUrl("/meeting-history");
+      const statusRes = await fetchWithAuth(lockerStatusUrl).catch(() => null);
+      if (statusRes?.ok && (statusRes.headers.get("content-type") || "").includes("application/json")) {
         const statusData = await statusRes.json().catch(() => ({}));
         setLockerHasPassword(Boolean(statusData.has_password));
         if (statusData.locked) {
@@ -395,14 +406,19 @@ const Dashboard = () => {
       }
       setLockerLocked(false);
       const [res, histRes] = await Promise.all([
-        fetchWithAuth(`${BACKEND_URL}/meetings`),
-        fetchWithAuth(`${BACKEND_URL}/meeting-history`).catch(() => null),
+        fetchWithAuth(meetingsUrl),
+        fetchWithAuth(historyUrl).catch(() => null),
       ]);
       if (res.status === 423 || histRes?.status === 423) {
         setLockerLocked(true);
         setRecentMeetings([]);
         setRecentHistory([]);
         return;
+      }
+      if (!(res.headers.get("content-type") || "").includes("application/json")) {
+        throw new Error(
+          "Meeting backend returned an unexpected response. Verify VITE_BACKEND_URL points to the FastAPI backend.",
+        );
       }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -430,7 +446,7 @@ const Dashboard = () => {
   }, [currentUser, tokenReady, fetchWithAuth]);
 
   const performDashboardLock = async (password = null) => {
-    const res = await fetchWithAuth(`${BACKEND_URL}/locker/lock`, {
+    const res = await fetchWithAuth(buildBackendUrl("/locker/lock"), {
       method: "POST",
       ...(password !== null
         ? {
@@ -511,7 +527,7 @@ const Dashboard = () => {
         await handleExpiredSession();
         return;
       }
-      const res = await fetch(`${BACKEND_URL}/locker/unlock`, {
+      const res = await fetch(buildBackendUrl("/locker/unlock"), {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -565,7 +581,7 @@ const Dashboard = () => {
     }
     setSavingSecPw(true);
     try {
-      const res = await fetchWithAuth(`${BACKEND_URL}/locker/password`, {
+      const res = await fetchWithAuth(buildBackendUrl("/locker/password"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -654,7 +670,7 @@ const Dashboard = () => {
         setResetLockerError(reauth.message || "Could not verify your ConnectVee account.");
         return;
       }
-      const res = await fetch(`${BACKEND_URL}/locker/password/reset`, {
+      const res = await fetch(buildBackendUrl("/locker/password/reset"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -790,8 +806,14 @@ const Dashboard = () => {
   }, []);
 
   const openMeetingApp = async (destination) => {
+    if (!MEETING_APP_URL) {
+      window.alert(
+        "VITE_MEETING_APP_URL is not configured. Set a full http(s) URL in your deployment environment and rebuild the Portal.",
+      );
+      return;
+    }
     const url = new URL(withUserParams(destination), window.location.href);
-    const meetingOrigin = new URL(MEETING_APP_URL, window.location.href).origin;
+    const meetingOrigin = new URL(MEETING_APP_URL).origin;
     if (url.origin === meetingOrigin && isSecureTokenTarget(url)) {
       try {
         const token = await getValidIdToken(currentUser, true);
@@ -819,7 +841,7 @@ const Dashboard = () => {
     setCreateError("");
     setIsCreating(true);
     try {
-      const res = await fetchWithAuth(`${BACKEND_URL}/create-room`, {
+      const res = await fetchWithAuth(buildBackendUrl("/create-room"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -835,7 +857,9 @@ const Dashboard = () => {
       setShowCreateModal(false);
       setMeetingName("");
       await openMeetingApp(
-        `${MEETING_APP_URL}/meeting?meetingName=${encodeURIComponent(nameToUse)}&name=${encodeURIComponent(nameToUse)}&room=${data.room_id}&host=true`,
+        buildMeetingAppUrl(
+          `/meeting?meetingName=${encodeURIComponent(nameToUse)}&name=${encodeURIComponent(nameToUse)}&room=${data.room_id}&host=true`,
+        ),
       );
     } catch (err) {
       console.error(err);
@@ -877,7 +901,7 @@ const Dashboard = () => {
 
     setIsJoining(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/room/${encodeURIComponent(roomId)}`);
+      const res = await fetch(buildBackendUrl(`/room/${encodeURIComponent(roomId)}`));
       if (!res.ok) {
         throw new Error(`Meeting lookup failed (${res.status}).`);
       }
@@ -885,12 +909,18 @@ const Dashboard = () => {
       if (data.exists) {
         setShowJoinModal(false);
         setMeetingId("");
-        await openMeetingApp(`${MEETING_APP_URL}/lobby/${encodeURIComponent(roomId)}`);
+        await openMeetingApp(buildMeetingAppUrl(`/lobby/${encodeURIComponent(roomId)}`));
       } else {
         setJoinError("Meeting not found or has already ended. Check the code and try again.");
       }
-    } catch {
-      setJoinError("Could not reach the meeting server. Verify backend status and retry.");
+    } catch (err) {
+      setJoinError(
+        formatServiceError(
+          err,
+          "Could not reach the meeting server. Verify backend status and retry.",
+          "Could not reach the meeting server. Verify backend status and retry.",
+        ),
+      );
     } finally {
       setIsJoining(false);
     }
@@ -964,8 +994,8 @@ const Dashboard = () => {
     setIsScheduling(true);
     try {
       const url = editingScheduleId
-        ? `${AI_BACKEND_URL}/api/schedule/${encodeURIComponent(editingScheduleId)}`
-        : `${AI_BACKEND_URL}/api/schedule`;
+        ? buildAiBackendUrl(`/api/schedule/${encodeURIComponent(editingScheduleId)}`)
+        : buildAiBackendUrl("/api/schedule");
       const method = editingScheduleId ? "PATCH" : "POST";
       const res = await fetchWithAuth(url, {
         method,
@@ -1009,13 +1039,14 @@ const Dashboard = () => {
     setIsRetryingInvites(true);
     try {
       const res = await fetchWithAuth(
-        `${AI_BACKEND_URL}/api/schedule/${encodeURIComponent(scheduleId)}/retry-invites`,
+        buildAiBackendUrl(`/api/schedule/${encodeURIComponent(scheduleId)}/retry-invites`),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ emails: failedEmails }),
         },
       );
+      if (!(res.headers.get("content-type") || "").includes("application/json")) return;
       const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.emailResults)) {
         setScheduleSuccess((prev) =>
@@ -1038,9 +1069,12 @@ const Dashboard = () => {
   const handleDeleteScheduled = async (id) => {
     if (!currentUser) return;
     try {
-      const res = await fetchWithAuth(`${AI_BACKEND_URL}/api/schedule/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-      });
+      const res = await fetchWithAuth(
+        buildAiBackendUrl(`/api/schedule/${encodeURIComponent(id)}`),
+        {
+          method: "DELETE",
+        },
+      );
       if (res.ok) {
         setScheduledMeetings((prev) => prev.filter((item) => item.id !== id));
       }
@@ -1052,8 +1086,8 @@ const Dashboard = () => {
   const handleLogout = async () => {
     try {
       const token = await currentUser?.getIdToken().catch(() => null);
-      if (token) {
-        await fetch(`${BACKEND_URL}/locker/lock`, {
+      if (token && BACKEND_URL) {
+        await fetch(buildBackendUrl("/locker/lock"), {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
         }).catch(() => {});
