@@ -1,0 +1,56 @@
+export interface AuthModeInput {
+  isInIframe: boolean;
+  isPopupAuthParam: boolean;
+  hasExplicitRoomId: boolean;
+  handoffIsPopup: boolean;
+  pendingPopupMatchesRoom: boolean;
+}
+
+/**
+ * Popup auth mode must never activate inside an embedded iframe, otherwise a stale
+ * `cv_collab_pending_popup` marker permanently blocks room-ticket admission.
+ */
+export function resolveIsPopupAuth(input: AuthModeInput): boolean {
+  if (input.isInIframe) return false;
+  if (input.isPopupAuthParam) return true;
+  if (input.pendingPopupMatchesRoom) return true;
+  return Boolean(!input.hasExplicitRoomId && input.handoffIsPopup);
+}
+
+export interface AdmissionDecisionInput {
+  isPopupAuth: boolean;
+  isClerkAuthenticated: boolean;
+  isClerkLoading: boolean;
+  isInIframe: boolean;
+  roomId: string;
+  ticket: string;
+}
+
+export type AdmissionStrategy = "skip" | "clerk" | "ticket" | "missing-room" | "missing-ticket";
+
+/**
+ * Decide how /meetings/collaborate should authenticate:
+ * - Clerk session always wins when authenticated (standalone tab or allowed cookies).
+ * - Otherwise, embedded iframe or loaded standalone view with a room ticket uses
+ *   ticket-based room admission without depending on third-party Clerk cookies.
+ * - Unauthenticated standalone access without a ticket stays on Clerk sign-in.
+ */
+export function chooseAdmissionStrategy(input: AdmissionDecisionInput): AdmissionStrategy {
+  if (input.isPopupAuth) return "skip";
+  if (input.isClerkAuthenticated) {
+    if (!input.roomId) return "missing-room";
+    if (!input.ticket) return "missing-ticket";
+    return "clerk";
+  }
+  if (input.roomId && input.ticket && (input.isInIframe || !input.isClerkLoading)) {
+    return "ticket";
+  }
+  return "skip";
+}
+
+export function shouldReloadOnPopupAuthSync(input: {
+  isInIframe: boolean;
+  hasActiveAuth: boolean;
+}): boolean {
+  return Boolean(input.isInIframe && !input.hasActiveAuth);
+}

@@ -4,6 +4,11 @@ import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { CollaborationRoom } from "./collaboration-room";
 import { BridgeConvexProvider } from "./bridge-convex-provider";
+import {
+  chooseAdmissionStrategy,
+  resolveIsPopupAuth,
+  shouldReloadOnPopupAuthSync,
+} from "./auth-flow";
 import { useConvexAuth } from "convex/react";
 import { SignIn, SignInButton, useClerk } from "@clerk/nextjs";
 import { Id } from "../../../../convex/_generated/dataModel";
@@ -86,18 +91,24 @@ function CollaborateContent() {
   const [handoff] = useState<CollabAuthHandoff | null>(() => (explicitRoomId ? null : readAuthHandoff()));
   const roomId = explicitRoomId || handoff?.roomId || "";
   const isPopupAuthParam = searchParams.get("popupAuth") === "1";
+  const isInIframe = typeof window !== "undefined" && window.self !== window.top;
   const [isPopupAuth] = useState(() => {
-    if (isPopupAuthParam) return true;
-    if (typeof window !== "undefined" && roomId) {
+    let pendingPopupMatchesRoom = false;
+    if (!isInIframe && typeof window !== "undefined" && roomId) {
       try {
-        if (window.localStorage.getItem("cv_collab_pending_popup") === roomId) return true;
+        pendingPopupMatchesRoom = window.localStorage.getItem("cv_collab_pending_popup") === roomId;
       } catch {
         // ignore storage failure
       }
     }
-    return Boolean(!explicitRoomId && handoff?.isPopup);
+    return resolveIsPopupAuth({
+      isInIframe,
+      isPopupAuthParam,
+      hasExplicitRoomId: Boolean(explicitRoomId),
+      handoffIsPopup: Boolean(handoff?.isPopup),
+      pendingPopupMatchesRoom,
+    });
   });
-  const isInIframe = typeof window !== "undefined" && window.self !== window.top;
   const { signOut } = useClerk();
   const ticketRef = useRef("");
   const [ticketValue, setTicketValue] = useState(() => {
@@ -198,6 +209,16 @@ function CollaborateContent() {
     if (resolvedTicket) {
       ticketRef.current = resolvedTicket;
       setTicketValue(resolvedTicket);
+      if (isInIframe) {
+        // Never let a stale popup-auth marker block embedded ticket admission.
+        try {
+          if (window.localStorage.getItem("cv_collab_pending_popup") === roomId) {
+            window.localStorage.removeItem("cv_collab_pending_popup");
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
     }
     const urlParams = new URLSearchParams(window.location.search);
     let urlChanged = false;
@@ -221,21 +242,30 @@ function CollaborateContent() {
     }
   }, [roomId, theme, isPopupAuth, handoff]);
 
-  // Prevent infinite "Syncing room collaboration..." if third-party iframe cookies / Clerk auth or session init stalls
+  // Prevent infinite "Syncing room collaboration..." only when Clerk auth itself stalls
+  // (never mask an active ticket-admission request, which has its own explicit timeout & error).
   useEffect(() => {
-    if (joinedSession) {
+    if (joinedSession || joinError) {
       setAuthStalled(false);
       return;
     }
+    const currentTicket = ticketRef.current || ticketValue;
+    const isTicketFlowActive = Boolean(!isAuthenticated && roomId && currentTicket && isInIframe);
+    if (isTicketFlowActive) {
+      setAuthStalled(false);
+      return;
+    }
+    setAuthStalled(false);
     const timer = setTimeout(() => setAuthStalled(true), isLoading ? 6000 : 8000);
     return () => clearTimeout(timer);
-  }, [isLoading, joinedSession, retry]);
+  }, [isLoading, joinedSession, joinError, isAuthenticated, roomId, ticketValue, isInIframe, retry]);
 
   useEffect(() => {
     setJoinedSession(null);
     setBridgeToken("");
     bridgeTokenRef.current = "";
     ticketAttemptedRef.current = false;
+    setAuthStalled(false);
   }, [roomId, retry]);
 
   const activeTicket = ticketValue || ticketRef.current;
@@ -289,14 +319,11 @@ function CollaborateContent() {
 
   useEffect(() => {
     setJoinError("");
-    if (isPopupAuth) return;
-
     const storageKey = roomId ? `cv_collab_ticket:${roomId}` : "";
     const fragment = typeof window !== "undefined" ? new URLSearchParams(window.location.hash.slice(1)) : null;
     const resolvedTicket =
       fragment?.get("ticket") ||
       ticketRef.current ||
-      ticketValue ||
       (() => {
         if (!storageKey) return "";
         try {
@@ -306,24 +333,28 @@ function CollaborateContent() {
         }
       })();
 
-    // Use Clerk session when authenticated (standalone tab or allowed cookies).
-    // Otherwise, use embedded ticket authentication immediately when a signed room ticket exists.
-    const canTryTicketAuth = !isAuthenticated && Boolean(roomId && resolvedTicket) && (isInIframe || !isLoading);
-    if (!isAuthenticated && !canTryTicketAuth) return;
-    if (!roomId) {
+    const strategy = chooseAdmissionStrategy({
+      isPopupAuth,
+      isClerkAuthenticated: isAuthenticated,
+      isClerkLoading: isLoading,
+      isInIframe,
+      roomId,
+      ticket: resolvedTicket,
+    });
+
+    if (strategy === "skip") return;
+    if (strategy === "missing-room") {
       setJoinError("No meeting room ID supplied.");
       return;
     }
-    if (resolvedTicket) ticketRef.current = resolvedTicket;
-    if (!resolvedTicket) {
-      if (isAuthenticated) {
-        setJoinError("Waiting for room admission ticket. Retry from the meeting room.");
-      }
+    if (strategy === "missing-ticket") {
+      setJoinError("Waiting for room admission ticket. Retry from the meeting room.");
       return;
     }
 
+    if (resolvedTicket) ticketRef.current = resolvedTicket;
     let active = true;
-    if (canTryTicketAuth) ticketAttemptedRef.current = true;
+    if (strategy === "ticket") ticketAttemptedRef.current = true;
 
     async function initSession() {
       const currentTicket = ticketRef.current || resolvedTicket;
@@ -339,12 +370,17 @@ function CollaborateContent() {
         }
         setJoinedSession(res);
         setJoinError("");
-        try { window.localStorage.removeItem(AUTH_HANDOFF_KEY); } catch { /* ignore */ }
+        setAuthStalled(false);
+        try {
+          window.localStorage.removeItem(AUTH_HANDOFF_KEY);
+          window.localStorage.removeItem("cv_collab_pending_popup");
+        } catch { /* ignore */ }
       } catch (err) {
         if (active) {
           bridgeTokenRef.current = "";
           setBridgeToken("");
           setJoinedSession(null);
+          setAuthStalled(false);
           setJoinError(
             err instanceof Error && err.message
               ? err.message
@@ -359,7 +395,9 @@ function CollaborateContent() {
       active = false;
       clearInterval(renewal);
     };
-  }, [roomId, isAuthenticated, isLoading, isInIframe, isPopupAuth, ticketValue, retry, requestAdmission]);
+    // Depend only on stable auth/room signals so ticketValue sync or Clerk loading churn
+    // does not abort an active embedded ticket-admission request mid-flight.
+  }, [roomId, isAuthenticated, isLoading, isInIframe, isPopupAuth, retry, requestAdmission]);
 
   const standaloneUrl =
     typeof window !== "undefined"
@@ -416,10 +454,20 @@ function CollaborateContent() {
     return () => clearTimeout(t);
   }, [isPopupAuth, isAuthenticated, roomId]);
 
+  const hasTicketAuthActive = Boolean(
+    joinedSession && joinedSession.authMode === "ticket" && bridgeToken,
+  );
+
   useEffect(() => {
-    if (!isInIframe || isAuthenticated) return;
+    if (!shouldReloadOnPopupAuthSync({ isInIframe, hasActiveAuth: isAuthenticated || hasTicketAuthActive })) {
+      return;
+    }
     const refreshAuth = () => {
-      window.location.reload();
+      if (standaloneUrl) {
+        window.location.assign(standaloneUrl);
+      } else {
+        window.location.reload();
+      }
     };
     let bc: BroadcastChannel | null = null;
     try {
@@ -437,7 +485,10 @@ function CollaborateContent() {
       }
     };
     const onFocus = () => {
-      setRetry((v) => v + 1);
+      // Only retry when unauthenticated and not already running ticket admission.
+      if (!ticketAttemptedRef.current && !hasTicketAuthActive) {
+        setRetry((v) => v + 1);
+      }
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener("message", onMessage);
@@ -448,7 +499,7 @@ function CollaborateContent() {
       window.removeEventListener("message", onMessage);
       window.removeEventListener("focus", onFocus);
     };
-  }, [isInIframe, isAuthenticated]);
+  }, [isInIframe, isAuthenticated, hasTicketAuthActive, standaloneUrl]);
 
   const toggleThemeButton = (
     <button
