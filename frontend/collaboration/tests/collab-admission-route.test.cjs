@@ -33,34 +33,68 @@ function loadTs(filePath, mocks = {}) {
   return mod.exports;
 }
 
-test("middleware allows /meetings/collaborate and /api/meeting-admission while protecting all other routes", async () => {
+test("middleware bypasses clerkMiddleware for embedded iframe /meetings/collaborate, allows public routes, and protects all other routes", async () => {
   const protectedCalls = [];
+  const clerkCalls = [];
+  const nextResponses = [];
   const createRouteMatcher = (patterns) => (req) =>
     patterns.some((p) => {
       const re = new RegExp("^" + p + "$");
       return re.test(req.nextUrl.pathname);
     });
-  const clerkMiddleware = (handler) => handler;
+  const clerkMiddleware = (handler) => async (req, _event) => {
+    clerkCalls.push(`${req.nextUrl.pathname}:${req.headers?.get("sec-fetch-dest") || ""}`);
+    const auth = {
+      protect: async () => {
+        protectedCalls.push(req.nextUrl.pathname);
+      },
+    };
+    return handler(auth, req);
+  };
   const mw = loadTs(path.resolve(__dirname, "../src/middleware.ts"), {
+    "next/server": {
+      NextResponse: {
+        next: () => {
+          const res = { bypassed: true };
+          nextResponses.push(res);
+          return res;
+        },
+      },
+    },
     "@clerk/nextjs/server": { clerkMiddleware, createRouteMatcher },
   });
 
-  const run = async (pathname) => {
-    const auth = {
-      protect: async () => {
-        protectedCalls.push(pathname);
+  const run = async (pathname, secFetchDest = "") =>
+    mw.default(
+      {
+        nextUrl: { pathname },
+        headers: new Headers(secFetchDest ? { "sec-fetch-dest": secFetchDest } : {}),
       },
-    };
-    await mw.default(auth, { nextUrl: { pathname } });
-  };
+      {},
+    );
 
-  await run("/meetings/collaborate");
+  // Embedded iframe navigations (Incognito guest with no Clerk cookie) must bypass clerkMiddleware completely
+  const iframeRes = await run("/meetings/collaborate", "iframe");
+  const iframeUpperRes = await run("/meetings/collaborate", "IFRAME");
+  assert.equal(iframeRes.bypassed, true);
+  assert.equal(iframeUpperRes.bypassed, true);
+  assert.equal(nextResponses.length, 2);
+  assert.deepEqual(clerkCalls, []);
+
+  // Standalone document tab and API admission still invoke clerkMiddleware (without auth.protect)
+  await run("/meetings/collaborate", "document");
   await run("/meetings/collaborate?roomId=abc");
-  await run("/api/meeting-admission");
+  await run("/api/meeting-admission", "empty");
   assert.deepEqual(protectedCalls, []);
+  assert.deepEqual(clerkCalls, [
+    "/meetings/collaborate:document",
+    "/meetings/collaborate?roomId=abc:",
+    "/api/meeting-admission:empty",
+  ]);
 
-  await run("/");
-  await run("/documents");
+  // All non-public routes remain protected even if Sec-Fetch-Dest: iframe is spoofed
+  await run("/", "iframe");
+  await run("/documents", "iframe");
   await run("/documents/123");
   await run("/meetings");
   await run("/api/liveblocks-auth");
@@ -127,6 +161,20 @@ test("/api/meeting-admission accepts valid room-scoped ticket without Clerk sess
       const signature = crypto.createHmac("sha256", bridgeSecret).update(assertion).digest("hex");
       return new Response(JSON.stringify({ assertion, signature }), { status: 200 });
     }
+    if (body.ticket === "valid-guest-ticket" && url.endsWith(`/room/${roomA}/collaboration-verify`)) {
+      const guestId = "guest-" + "d".repeat(24);
+      const assertion = JSON.stringify({
+        room: roomA,
+        member: guestId,
+        name: "Guest User",
+        role: "participant",
+        clerk: `cv:${roomA}:${guestId}`,
+        purpose: "collaboration-admission",
+        exp: Date.now() + 10_000,
+      });
+      const signature = crypto.createHmac("sha256", bridgeSecret).update(assertion).digest("hex");
+      return new Response(JSON.stringify({ assertion, signature }), { status: 200 });
+    }
     if (body.ticket === "wrong-room-assertion") {
       const assertion = JSON.stringify({
         room: "c".repeat(16),
@@ -180,6 +228,43 @@ test("/api/meeting-admission accepts valid room-scoped ticket without Clerk sess
       crypto.verify("RSA-SHA256", Buffer.from(`${hdr}.${pay}`), publicKey, Buffer.from(sig, "base64url")),
       true,
     );
+
+    // 2b. Valid guest ticket in Incognito (no Clerk session) -> 200 with participant RS256 bridgeToken
+    const guestOk = await route.POST(
+      new Request("https://connect-vee.vercel.app/api/meeting-admission", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: roomA, ticket: "valid-guest-ticket" }),
+      }),
+    );
+    assert.equal(guestOk.status, 200);
+    const guestJson = await guestOk.json();
+    assert.equal(guestJson.authMode, "ticket");
+    assert.equal(guestJson.userName, "Guest User");
+    assert.equal(guestJson.role, "viewer");
+    assert.equal(guestJson.meetingCode, roomA);
+    const [gHdr, gPay, gSig] = guestJson.bridgeToken.split(".");
+    assert.equal(
+      crypto.verify("RSA-SHA256", Buffer.from(`${gHdr}.${gPay}`), publicKey, Buffer.from(gSig, "base64url")),
+      true,
+    );
+    const gPayload = JSON.parse(Buffer.from(gPay, "base64url").toString("utf8"));
+    assert.equal(gPayload.collab_room, roomA);
+    assert.equal(gPayload.collab_role, "participant");
+    assert.equal(gPayload.purpose, "collaboration-embed");
+
+    // 2c. Guest ticket refresh issues a fresh valid RS256 token
+    const refreshOk = await route.POST(
+      new Request("https://connect-vee.vercel.app/api/meeting-admission", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: roomA, ticket: "valid-guest-ticket" }),
+      }),
+    );
+    assert.equal(refreshOk.status, 200);
+    const refreshJson = await refreshOk.json();
+    assert.equal(typeof refreshJson.bridgeToken, "string");
+    assert.equal(refreshJson.meetingCode, roomA);
 
     // 3. Invalid/expired ticket -> 403
     const bad = await route.POST(

@@ -76,3 +76,15 @@ export function isEmbeddedTicketSession(input: {
   const hashTicket = fragment.get("ticket") || "";
   return Boolean(hashTicket || input.storedTicket);
 }
+
+/**
+ * Inside any embedded Meeting iframe on /meetings/collaborate, never mount
+ * ClerkProvider (even if a ticket is missing or storage is blocked) so the user
+ * sees an explicit admission error instead of a third-party cookie redirect loop.
+ */
+export function shouldBypassClerkInClient(input: {
+  pathname: string;
+  isInIframe: boolean;
+}): boolean {
+  return Boolean(input.pathname.startsWith("/meetings/collaborate") && input.isInIframe);
+}

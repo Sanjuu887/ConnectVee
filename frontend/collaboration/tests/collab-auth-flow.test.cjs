@@ -17,6 +17,7 @@ const {
   chooseAdmissionStrategy,
   shouldReloadOnPopupAuthSync,
   isEmbeddedTicketSession,
+  shouldBypassClerkInClient,
 } = require("../src/app/meetings/collaborate/auth-flow.ts");
 
 test("iframe never enters popup auth mode even with stale pending popup marker", () => {
@@ -186,6 +187,27 @@ test("isEmbeddedTicketSession bypasses ClerkProvider only inside iframe with val
       search: `?roomId=${room}`,
       hash: "#ticket=signed-ticket",
     }),
+    false,
+  );
+});
+
+test("shouldBypassClerkInClient never falls back to Clerk inside an embedded /meetings/collaborate iframe", () => {
+  assert.equal(
+    shouldBypassClerkInClient({ pathname: "/meetings/collaborate", isInIframe: true }),
+    true,
+  );
+  assert.equal(
+    shouldBypassClerkInClient({ pathname: "/meetings/collaborate/sub", isInIframe: true }),
+    true,
+  );
+  // Standalone tab continues using Clerk authentication
+  assert.equal(
+    shouldBypassClerkInClient({ pathname: "/meetings/collaborate", isInIframe: false }),
+    false,
+  );
+  // Non-collaboration routes continue using Clerk authentication
+  assert.equal(
+    shouldBypassClerkInClient({ pathname: "/documents/123", isInIframe: true }),
     false,
   );
 });

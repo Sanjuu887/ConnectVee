@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { ClerkProvider, useAuth } from "@clerk/nextjs";
 import { ConvexReactClient } from "convex/react";
-import { isEmbeddedTicketSession } from "@/app/meetings/collaborate/auth-flow";
+import { shouldBypassClerkInClient } from "@/app/meetings/collaborate/auth-flow";
 
 const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
 
@@ -48,25 +48,17 @@ export function ConvexClientProvider({ children }: { children: ReactNode }) {
       setCollabMode("clerk");
       return;
     }
-    const isInIframe = window.self !== window.top;
-    const params = new URLSearchParams(window.location.search);
-    const roomId = params.get("roomId") || params.get("room") || params.get("session") || "";
-    let storedTicket = "";
-    if (roomId) {
-      try {
-        storedTicket = window.sessionStorage.getItem(`cv_collab_ticket:${roomId}`) || "";
-      } catch {
-        // ignore storage restrictions in cross-origin iframes
-      }
+    let isInIframe = false;
+    try {
+      isInIframe = window.self !== window.top;
+    } catch {
+      isInIframe = true;
     }
-    const embedded = isEmbeddedTicketSession({
+    const bypassClerk = shouldBypassClerkInClient({
       pathname: window.location.pathname,
       isInIframe,
-      search: window.location.search,
-      hash: window.location.hash,
-      storedTicket,
     });
-    setCollabMode(embedded ? "embedded-ticket" : "clerk");
+    setCollabMode(bypassClerk ? "embedded-ticket" : "clerk");
   }, [isCollaborateRoute]);
 
   // On /meetings/collaborate, defer ClerkProvider until the client checks whether
