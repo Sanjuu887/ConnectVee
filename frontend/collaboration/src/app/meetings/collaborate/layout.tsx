@@ -1,6 +1,5 @@
-// Standalone layout for /meetings/collaborate
-// This nested layout provides a plain ConvexProvider (no Clerk auth) so the
-// page works inside iframes without a browser Clerk session.
+// Nested layout for /meetings/collaborate.
+// Inherits the authenticated Clerk + Convex provider from the root layout.
 
 export const metadata = {
   title: { absolute: "ConnectVee · Collaboration" },

@@ -1,10 +1,10 @@
 "use client";
 
 import { ReactNode } from "react";
-import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { ConvexClientProvider } from "@/components/convex-client-provider";
 
-const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
-
+// Delegate to the authenticated Clerk + Convex provider so this module can
+// never silently downgrade /meetings/collaborate to unauthenticated Convex access.
 export function CollabConvexProvider({ children }: { children: ReactNode }) {
-  return <ConvexProvider client={convex}>{children}</ConvexProvider>;
+  return <ConvexClientProvider>{children}</ConvexClientProvider>;
 }
