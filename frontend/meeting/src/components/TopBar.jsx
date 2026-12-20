@@ -37,6 +37,7 @@ export default function TopBar({
   peerCount,
   connected,
   reconnecting = false,
+  networkQuality = null,
   inclusiveMode = false,
   inclusiveActive = false,
   onToggleInclusive,
@@ -390,17 +391,49 @@ export default function TopBar({
           <span>{(peerCount || 0) + 1}</span>
         </div>
 
-        <div
-          className="hidden 2xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px]"
-          style={{
-            background: "var(--cv-surface-muted)",
-            borderColor: "var(--cv-border)",
-            color: connected ? "var(--cv-emerald)" : "var(--cv-amber)",
-          }}
-          title={connected ? "Connected" : reconnecting ? "Reconnecting" : "Connecting"}
-        >
-          {connected ? <Wifi size={11} /> : <WifiOff size={11} />}
-        </div>
+        {(() => {
+          const level = !connected
+            ? "offline"
+            : networkQuality?.level || "good";
+          const color =
+            level === "good"
+              ? "var(--cv-emerald)"
+              : level === "fair"
+                ? "var(--cv-amber)"
+                : level === "poor"
+                  ? "var(--cv-danger)"
+                  : "var(--cv-amber)";
+          const label = !connected
+            ? reconnecting
+              ? "Reconnecting…"
+              : "Connecting…"
+            : level === "good"
+              ? "Good"
+              : level === "fair"
+                ? "Fair"
+                : "Poor";
+          const metrics = [];
+          if (typeof networkQuality?.rttMs === "number") metrics.push(`RTT ${networkQuality.rttMs}ms`);
+          if (typeof networkQuality?.jitterMs === "number") metrics.push(`Jitter ${networkQuality.jitterMs}ms`);
+          if (typeof networkQuality?.packetLossPct === "number") metrics.push(`Loss ${networkQuality.packetLossPct}%`);
+          const title = metrics.length > 0 ? `Network: ${label} (${metrics.join(" · ")})` : `Network: ${label}`;
+          return (
+            <div
+              role="status"
+              aria-label={title}
+              className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-full border cv-mono text-[10px] font-medium shrink-0"
+              style={{
+                background: "var(--cv-surface-muted)",
+                borderColor: level === "poor" ? "rgba(239, 68, 68, 0.35)" : "var(--cv-border)",
+                color,
+              }}
+              title={title}
+            >
+              {connected ? <Wifi size={11} className={level === "poor" ? "animate-pulse" : ""} /> : <WifiOff size={11} className="animate-pulse" />}
+              <span className="hidden xl:inline">{label}</span>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Upper-Right — Prominent ConnectVee Intelligence Group + Theme & More */}

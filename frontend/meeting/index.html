@@ -1,9 +1,29 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark" class="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          var p = location.pathname.toLowerCase();
+          var key = (p.indexOf("/locker") === 0 || p.indexOf("/meeting/") === 0) ? "locker" : "meeting";
+          var urlTheme = new URLSearchParams(location.search).get("theme");
+          var pageThemes = {};
+          try { pageThemes = JSON.parse(localStorage.getItem("connectvee_page_themes") || "{}") || {}; } catch (e) {}
+          var g = localStorage.getItem("connectvee_theme");
+          var t = (urlTheme === "light" || urlTheme === "dark") ? urlTheme
+            : (pageThemes[key] === "light" || pageThemes[key] === "dark") ? pageThemes[key]
+            : (g === "light" || g === "dark") ? g
+            : "dark";
+          var r = document.documentElement;
+          r.dataset.theme = t;
+          r.classList.toggle("dark", t === "dark");
+          r.classList.toggle("light", t === "light");
+        } catch (e) {}
+      })();
+    </script>
     <title>ConnectVee</title>
     <meta
       name="description"

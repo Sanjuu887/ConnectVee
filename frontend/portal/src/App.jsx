@@ -7,6 +7,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { useTheme } from "./context/ThemeContext";
 import ConnectVeeLoader from "./components/common/ConnectVeeLoader";
 import { buildLockerRedirectUrl, buildMeetingLobbyRedirectUrl } from "./utils/meetingRedirect";
 
@@ -168,13 +169,15 @@ const PORTAL_TITLES = {
 
 function RouteTitleManager() {
   const location = useLocation();
+  const { syncRouteTheme } = useTheme();
 
   useEffect(() => {
     const title = PORTAL_TITLES[location.pathname];
     if (title) {
       document.title = title;
     }
-  }, [location.pathname]);
+    syncRouteTheme(location.pathname);
+  }, [location.pathname, syncRouteTheme]);
 
   return null;
 }

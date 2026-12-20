@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { CheckCircle, XCircle, ArrowLeft, Sun, Moon } from "lucide-react";
 import { BACKEND_URL, LOGIN_APP_URL } from "../config/networkConfig";
+import { buildAudioCaptureConstraints } from "../hooks/webrtcHelpers";
 import { roomFetch, saveGuestCredential } from "../features/identity/roomSession";
 import { receiveLockerToken, getStoredLockerToken } from "../features/locker/session";
 import { useTheme } from "../features/theme.jsx";
@@ -148,7 +149,7 @@ export default function MeetingLobby() {
       stopPreview();
       const stream = await navigator.mediaDevices.getUserMedia({
         video: videoId ? { deviceId: { exact: videoId } } : true,
-        audio: audioId ? { deviceId: { exact: audioId } } : true,
+        audio: buildAudioCaptureConstraints(audioId),
       });
       previewStreamRef.current = stream;
       setPreviewStream(stream);
@@ -162,10 +163,61 @@ export default function MeetingLobby() {
       setAudioDevices(list.filter((d) => d.kind === "audioinput"));
       setVideoDevices(list.filter((d) => d.kind === "videoinput"));
     } catch {
-      setCameraAllowed(false);
-      setMicAllowed(false);
-      setEnableCamera(false);
-      setEnableMic(false);
+      let gotAudio = false;
+      let gotVideo = false;
+      let fallbackStream = null;
+      try {
+        const vs = await navigator.mediaDevices.getUserMedia({
+          video: videoId ? { deviceId: { exact: videoId } } : true,
+          audio: false,
+        });
+        gotVideo = vs.getVideoTracks().length > 0;
+        fallbackStream = vs;
+      } catch {
+        if (videoId) {
+          try {
+            const vs = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+            gotVideo = vs.getVideoTracks().length > 0;
+            fallbackStream = vs;
+          } catch { /* ignore */ }
+        }
+      }
+      try {
+        const as = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: buildAudioCaptureConstraints(audioId),
+        });
+        gotAudio = as.getAudioTracks().length > 0;
+        as.getTracks().forEach((t) => t.stop());
+      } catch {
+        if (audioId) {
+          try {
+            const as = await navigator.mediaDevices.getUserMedia({
+              video: false,
+              audio: buildAudioCaptureConstraints(),
+            });
+            gotAudio = as.getAudioTracks().length > 0;
+            as.getTracks().forEach((t) => t.stop());
+          } catch { /* ignore */ }
+        }
+      }
+      setCameraAllowed(gotVideo);
+      setMicAllowed(gotAudio);
+      if (!gotVideo) setEnableCamera(false);
+      if (!gotAudio) setEnableMic(false);
+      if (fallbackStream) {
+        previewStreamRef.current = fallbackStream;
+        setPreviewStream(fallbackStream);
+        if (previewRef.current) {
+          previewRef.current.srcObject = fallbackStream;
+          previewRef.current.play().catch(() => {});
+        }
+      }
+      try {
+        const list = (await navigator.mediaDevices.enumerateDevices?.()) || [];
+        setAudioDevices(list.filter((d) => d.kind === "audioinput"));
+        setVideoDevices(list.filter((d) => d.kind === "videoinput"));
+      } catch { /* ignore */ }
     } finally {
       setPermissionLoading(false);
     }

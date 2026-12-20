@@ -21,7 +21,8 @@ export function getCollabBridgePrivateKeyPem(env: NodeJS.ProcessEnv = process.en
   const raw = (env.COLLAB_BRIDGE_JWT_PRIVATE_KEY || "").trim();
   if (!raw) return null;
   const unquoted = raw.replace(/^["']|["']$/g, "");
-  return unquoted.replace(/\\n/g, "\n").trim();
+  const normalized = unquoted.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\r\n/g, "\n").trim();
+  return normalized || null;
 }
 
 export interface BridgeJwtInput {

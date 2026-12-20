@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import TopBar from "./TopBar";
 import VideoGrid from "./VideoGrid";
+import RemoteAudioPlayer from "./RemoteAudioPlayer";
 import ParticipantsSidebar from "./ParticipantsSidebar";
 import BottomBar from "./BottomBar";
 import SaveMeetingModal from "./SaveMeetingModal";
@@ -44,6 +45,7 @@ import { rewindMimeType } from "../features/rewindBuffer";
 import ChatPanel from "./ChatPanel";
 import EmojiRain from "./EmojiRain";
 import useWebRTC from "../hooks/useWebRTC";
+import { buildAudioCaptureConstraints } from "../hooks/webrtcHelpers";
 import useCanvasCapture from "../hooks/useCanvasCapture";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
 import { getStoredLockerToken, lockerFetch, receiveLockerToken } from "../features/locker/session";
@@ -176,6 +178,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   );
   const previewRef = useRef(null);
   const previewStreamRef = useRef(null);
+  const handoffStreamRef = useRef(null);
   const [preJoinPreviewStream, setPreJoinPreviewStream] = useState(null);
 
   // ── Meeting & Independent Feature Panel states ──
@@ -573,6 +576,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const videoRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
+  const mediaStopTimerRef = useRef(null);
+  const pendingMediaRef = useRef(null);
   const meetingContainerRef = useRef(null); // ref for canvas capture of the meeting UI
   const chunksRef = useRef([]);
   const canvasRef = useRef(null); // kept for any external usage
@@ -873,6 +878,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const {
     peers,
     connected,
+    reconnecting,
+    networkQuality,
     roomInfo,
     connect,
     disconnect,
@@ -1251,6 +1258,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         isLocal: false,
         initials: pInitials,
         stream: peerData.stream,
+        trackVersion: peerData.trackVersion || 0,
         isCameraOn:
           pid in remoteVideoStates ? remoteVideoStates[pid] !== false : true,
         isMuted: remoteAudioStates[pid] === true,
@@ -1401,8 +1409,24 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     }
     setPreJoinNameError("");
     if (previewStreamRef.current) {
-      previewStreamRef.current.getTracks().forEach((t) => t.stop());
+      const preview = previewStreamRef.current;
       previewStreamRef.current = null;
+      const keptTracks = [];
+      for (const track of preview.getTracks()) {
+        const shouldKeep =
+          track.readyState === "live" &&
+          ((track.kind === "video" && enableCamera) ||
+            (track.kind === "audio" && enableMic));
+        if (shouldKeep) {
+          track.enabled = true;
+          keptTracks.push(track);
+        } else {
+          track.stop();
+        }
+      }
+      if (keptTracks.length > 0) {
+        handoffStreamRef.current = new MediaStream(keptTracks);
+      }
     }
     setPreJoinPreviewStream(null);
     if (previewRef.current) previewRef.current.srcObject = null;
@@ -1448,6 +1472,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     return () => {
       if (previewStreamRef.current)
         previewStreamRef.current.getTracks().forEach((t) => t.stop());
+      if (handoffStreamRef.current)
+        handoffStreamRef.current.getTracks().forEach((t) => t.stop());
     };
   }, []);
 
@@ -1464,7 +1490,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       ? (preJoinVideoId ? { deviceId: { exact: preJoinVideoId } } : { facingMode: "user" })
       : false;
     const audioConstraint = wantAudio
-      ? (preJoinAudioId ? { deviceId: { exact: preJoinAudioId } } : true)
+      ? buildAudioCaptureConstraints(preJoinAudioId)
       : false;
 
     try {
@@ -1478,22 +1504,39 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     }
 
     // Preserve working mic or camera if only one device/permission failed
+    // (also retry without exact deviceId in case a saved device was disconnected)
     const fallbackTracks = [];
     if (wantVideo) {
+      let vs = null;
       try {
-        const vs = await safeGetUserMedia({ video: videoConstraint, audio: false });
-        if (vs) fallbackTracks.push(...vs.getVideoTracks());
+        vs = await safeGetUserMedia({ video: videoConstraint, audio: false });
       } catch (err) {
         console.warn("[Meeting] Video acquisition failed:", err.name);
+        if (preJoinVideoId) {
+          try {
+            vs = await safeGetUserMedia({ video: { facingMode: "user" }, audio: false });
+          } catch (fallbackErr) {
+            console.warn("[Meeting] Default video fallback failed:", fallbackErr.name);
+          }
+        }
       }
+      if (vs) fallbackTracks.push(...vs.getVideoTracks());
     }
     if (wantAudio) {
+      let as = null;
       try {
-        const as = await safeGetUserMedia({ video: false, audio: audioConstraint });
-        if (as) fallbackTracks.push(...as.getAudioTracks());
+        as = await safeGetUserMedia({ video: false, audio: audioConstraint });
       } catch (err) {
         console.warn("[Meeting] Audio acquisition failed:", err.name);
+        if (preJoinAudioId) {
+          try {
+            as = await safeGetUserMedia({ video: false, audio: buildAudioCaptureConstraints() });
+          } catch (fallbackErr) {
+            console.warn("[Meeting] Default audio fallback failed:", fallbackErr.name);
+          }
+        }
       }
+      if (as) fallbackTracks.push(...as.getAudioTracks());
     }
     return new MediaStream(fallbackTracks);
   }, [preJoinAudioId, preJoinVideoId]);
@@ -1736,22 +1779,84 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   useEffect(() => {
     if (!permissionsGranted) return;
 
+    if (mediaStopTimerRef.current) {
+      clearTimeout(mediaStopTimerRef.current);
+      mediaStopTimerRef.current = null;
+    }
+
     let mounted = true;
     if (roomId) connect();
     const init = async () => {
-      const stream = await acquireMeetingMedia(enableCamera, enableMic);
+      let stream = streamRef.current;
+      if (!stream && handoffStreamRef.current) {
+        stream = handoffStreamRef.current;
+        handoffStreamRef.current = null;
+      }
+
+      const missingVideo =
+        enableCamera && !stream?.getVideoTracks().some((t) => t.readyState === "live");
+      const missingAudio =
+        enableMic && !stream?.getAudioTracks().some((t) => t.readyState === "live");
+
+      if (!stream || missingVideo || missingAudio) {
+        if (!pendingMediaRef.current) {
+          const baseStream = stream;
+          pendingMediaRef.current = (async () => {
+            let acquired = await acquireMeetingMedia(missingVideo, missingAudio);
+            const stillMissingVideo =
+              missingVideo && !acquired.getVideoTracks().some((t) => t.readyState === "live");
+            const stillMissingAudio =
+              missingAudio && !acquired.getAudioTracks().some((t) => t.readyState === "live");
+            if (stillMissingVideo || stillMissingAudio) {
+              await new Promise((r) => setTimeout(r, 250));
+              const retry = await acquireMeetingMedia(stillMissingVideo, stillMissingAudio);
+              for (const t of acquired.getTracks().filter((tr) => tr.readyState === "ended")) {
+                acquired.removeTrack(t);
+              }
+              for (const t of retry.getTracks()) {
+                if (t.readyState === "live") acquired.addTrack(t);
+              }
+            }
+            const merged = baseStream || new MediaStream();
+            for (const t of acquired.getTracks()) {
+              if (t.readyState === "live" && !merged.getTracks().some((m) => m.id === t.id)) {
+                merged.addTrack(t);
+              }
+            }
+            return merged;
+          })().finally(() => {
+            pendingMediaRef.current = null;
+          });
+        }
+        stream = await pendingMediaRef.current;
+      }
+
       if (!mounted) {
-        stream.getTracks().forEach((track) => track.stop());
+        if (!mediaStopTimerRef.current) {
+          stream?.getTracks().forEach((track) => track.stop());
+        }
         return;
       }
+
+      // Remove any tracks that ended during hardware handoff so we never publish dead tracks
+      for (const dead of stream.getTracks().filter((t) => t.readyState === "ended")) {
+        stream.removeTrack(dead);
+      }
+
       streamRef.current = stream;
       setLocalStream(stream);
-      setIsVideoOff(!stream.getVideoTracks().length);
-      mutedPreference.current = !stream.getAudioTracks().length;
+      const hasLiveVideo = stream.getVideoTracks().some((t) => t.readyState === "live");
+      const hasLiveAudio = stream.getAudioTracks().some((t) => t.readyState === "live");
+      setIsVideoOff(!hasLiveVideo);
+      mutedPreference.current = !hasLiveAudio;
       refreshMicrophone();
       setIsMuted(mutedPreference.current);
-      for (const track of stream.getTracks()) replaceTrack(track, track.kind);
-      if (videoRef.current && stream.getVideoTracks().length) {
+      for (const track of stream.getTracks()) {
+        if (track.readyState === "live") {
+          replaceTrack(track, track.kind);
+        }
+      }
+      if (videoRef.current && hasLiveVideo) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(console.error);
       }
@@ -1762,7 +1867,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       mounted = false;
       discardCapture();
       disconnect();
-      stopCamera();
+      if (mediaStopTimerRef.current) clearTimeout(mediaStopTimerRef.current);
+      mediaStopTimerRef.current = setTimeout(() => {
+        mediaStopTimerRef.current = null;
+        stopCamera();
+      }, 150);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permissionsGranted, roomId]);
@@ -2462,6 +2571,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         linkCopied={linkCopied}
         peerCount={peerCount}
         connected={connected}
+        reconnecting={reconnecting}
+        networkQuality={networkQuality}
         inclusiveMode={inclusiveMode}
         inclusiveActive={inclusiveMode}
         onToggleInclusive={handleToggleInclusive}
@@ -2479,6 +2590,24 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         onOpenLockerOptions={() => setShowLockerChoiceModal(true)}
         openLockerAfterMeeting={openLockerAfterMeeting}
       />
+
+      <RemoteAudioPlayer peers={peers} />
+
+      {(reconnecting || (connected && networkQuality?.level === "poor")) && (
+        <div
+          role="status"
+          className="fixed top-[66px] left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full border text-[11px] font-medium shadow-md"
+          style={{
+            background: "var(--cv-surface)",
+            borderColor: reconnecting ? "rgba(217, 119, 6, 0.45)" : "rgba(239, 68, 68, 0.45)",
+            color: reconnecting ? "var(--cv-amber)" : "var(--cv-danger)",
+          }}
+        >
+          {reconnecting
+            ? "Connection interrupted — reconnecting automatically…"
+            : "Unstable network detected — prioritizing voice quality."}
+        </div>
+      )}
 
       {connected && (
         <SignedSpeechSpeaker
@@ -2705,7 +2834,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                       <RefreshCw size={13} /> Retry
                     </button>
                     <a
-                      href={`${COLLAB_APP_URL}/meetings/collaborate?roomId=${encodeURIComponent(roomId)}&theme=${encodeURIComponent(theme)}${collaborationTicket ? "#ticket=" + encodeURIComponent(collaborationTicket) : ""}`}
+                      href={`${COLLAB_APP_URL}/meetings/collaborate?roomId=${encodeURIComponent(roomId)}&theme=${encodeURIComponent(searchParams.get("ctheme") || theme)}${collaborationTicket ? "#ticket=" + encodeURIComponent(collaborationTicket) : ""}`}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[var(--cv-surface-muted)] text-[var(--cv-text)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)]"
@@ -2720,7 +2849,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
               <iframe
                 ref={collabIframeRef}
                 key={`${collaborationTicket}-${collabRetryKey}`}
-                src={`${COLLAB_APP_URL}/meetings/collaborate?roomId=${encodeURIComponent(roomId)}&theme=${encodeURIComponent(theme)}#ticket=${encodeURIComponent(collaborationTicket)}`}
+                src={`${COLLAB_APP_URL}/meetings/collaborate?roomId=${encodeURIComponent(roomId)}&theme=${encodeURIComponent(searchParams.get("ctheme") || theme)}#ticket=${encodeURIComponent(collaborationTicket)}`}
                 onLoad={() => {
                   setCollabStatus("ready");
                   const win = collabIframeRef.current?.contentWindow;

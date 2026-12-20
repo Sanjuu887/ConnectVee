@@ -53,7 +53,7 @@ export async function buildMeetingLobbyRedirectUrl(searchParams, user, userProfi
   const invite = searchParams.get("invite") || "";
   if (invite.trim()) params.set("invite", invite.trim());
 
-  params.set("theme", getSavedTheme());
+  params.set("theme", getSavedTheme("meeting"));
 
   const target = new URL(
     `/lobby/${encodeURIComponent(room)}?${params.toString()}`,
@@ -106,7 +106,7 @@ export async function buildLockerRedirectUrl(searchParams, user, userProfile) {
     "U";
 
   const target = new URL(targetPath, base);
-  const requestedTheme = searchParams?.get("theme") || getSavedTheme();
+  const requestedTheme = searchParams?.get("theme") || getSavedTheme("locker");
   if (requestedTheme) target.searchParams.set("theme", requestedTheme);
   if (displayName) target.searchParams.set("uname", displayName);
   if (email) target.searchParams.set("uemail", email);

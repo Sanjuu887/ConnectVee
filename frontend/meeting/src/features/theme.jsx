@@ -1,27 +1,41 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 
 const THEME_KEY = "connectvee_theme";
+const PAGE_THEMES_KEY = "connectvee_page_themes";
+const DEFAULT_THEME = "dark";
+
 const ThemeContext = createContext({
-  theme: "light",
-  isDark: false,
+  theme: DEFAULT_THEME,
+  isDark: true,
   setTheme: () => {},
   toggleTheme: () => {},
 });
+
+function getCurrentPageKey() {
+  if (typeof window === "undefined") return "meeting";
+  const path = window.location.pathname.toLowerCase();
+  if (path.startsWith("/locker") || path.startsWith("/meeting/")) return "locker";
+  return "meeting";
+}
 
 export function getSavedTheme() {
   try {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("theme");
     if (fromUrl === "light" || fromUrl === "dark") {
-      localStorage.setItem(THEME_KEY, fromUrl);
       return fromUrl;
     }
+    const pageKey = getCurrentPageKey();
+    const pageThemes = JSON.parse(localStorage.getItem(PAGE_THEMES_KEY) || "{}");
+    const pageTheme = pageThemes?.[pageKey];
+    if (pageTheme === "light" || pageTheme === "dark") return pageTheme;
+
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === "light" || saved === "dark") return saved;
   } catch {
     // Ignore storage errors
   }
-  return "light";
+  return DEFAULT_THEME;
 }
 
 function applyThemeToDom(theme) {
@@ -54,11 +68,6 @@ export function ThemeProvider({ children }) {
   }, []);
 
   useLayoutEffect(() => {
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // Ignore storage errors
-    }
     applyThemeToDom(theme);
   }, [theme]);
 
@@ -74,15 +83,25 @@ export function ThemeProvider({ children }) {
   const setTheme = useCallback(
     (next) => {
       startThemeTransition();
-      setThemeState((prev) => (typeof next === "function" ? next(prev) : next));
+      setThemeState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        const normalized = resolved === "light" ? "light" : "dark";
+        try {
+          const pageKey = getCurrentPageKey();
+          const pageThemes = JSON.parse(localStorage.getItem(PAGE_THEMES_KEY) || "{}");
+          localStorage.setItem(PAGE_THEMES_KEY, JSON.stringify({ ...pageThemes, [pageKey]: normalized }));
+        } catch {
+          // Ignore storage errors
+        }
+        return normalized;
+      });
     },
     [startThemeTransition],
   );
 
   const toggleTheme = useCallback(() => {
-    startThemeTransition();
-    setThemeState((prev) => (prev === "dark" ? "light" : "dark"));
-  }, [startThemeTransition]);
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, [setTheme]);
 
   return (
     <ThemeContext.Provider

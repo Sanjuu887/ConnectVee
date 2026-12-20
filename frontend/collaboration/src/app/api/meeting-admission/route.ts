@@ -36,11 +36,20 @@ export async function POST(request: Request) {
   }
 
   const ticketOnly = !userId;
-  if (ticketOnly && !getCollabBridgePrivateKeyPem()) {
-    return Response.json(
-      { error: "Embedded collaboration ticket auth is not configured on the server." },
-      { status: 503 },
-    );
+  if (ticketOnly) {
+    const privateKeyPem = getCollabBridgePrivateKeyPem();
+    if (!privateKeyPem) {
+      console.error(
+        "[meeting-admission] Missing COLLAB_BRIDGE_JWT_PRIVATE_KEY for embedded collaboration ticket auth.",
+      );
+      return Response.json(
+        {
+          error:
+            "Embedded collaboration ticket auth is not configured on the server. Set COLLAB_BRIDGE_JWT_PRIVATE_KEY on the Collaboration app and matching COLLAB_BRIDGE_JWT_ISSUER / COLLAB_BRIDGE_JWKS_DATA_URI on Convex.",
+        },
+        { status: 503 },
+      );
+    }
   }
 
   try {

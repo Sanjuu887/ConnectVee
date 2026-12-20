@@ -10,30 +10,28 @@ import {
   Accessibility,
   Crown,
 } from "lucide-react";
+import { isRemoteVideoLive } from "../hooks/webrtcHelpers";
 
-function useRemoteVideoActive(isLocal, stream) {
+function useRemoteVideoActive(isLocal, stream, trackVersion = 0, videoRef = null) {
   const [hasLiveVideo, setHasLiveVideo] = useState(false);
 
   useEffect(() => {
     if (isLocal || !stream) {
-      return;
+      return undefined;
     }
 
     let muteTimer = null;
     const trackCleanups = [];
 
     const checkActive = () => {
-      const vTracks = stream.getVideoTracks();
-      return (
-        vTracks.length > 0 &&
-        vTracks.some((t) => t.enabled && t.readyState === "live" && !t.muted)
-      );
+      const hasDecodedFrame = Boolean(videoRef?.current && videoRef.current.videoWidth > 0);
+      return isRemoteVideoLive(stream, hasDecodedFrame);
     };
 
     const subscribeTrack = (track) => {
       const onUnmute = () => {
         clearTimeout(muteTimer);
-        setHasLiveVideo(true);
+        setHasLiveVideo(checkActive());
       };
       const onMute = () => {
         clearTimeout(muteTimer);
@@ -70,6 +68,15 @@ function useRemoteVideoActive(isLocal, stream) {
     stream.addEventListener("addtrack", handleAddTrack);
     stream.addEventListener("removetrack", handleRemoveTrack);
 
+    const el = videoRef?.current;
+    const onVideoReady = () => setHasLiveVideo(checkActive());
+    if (el) {
+      el.addEventListener("loadedmetadata", onVideoReady);
+      el.addEventListener("loadeddata", onVideoReady);
+      el.addEventListener("playing", onVideoReady);
+      el.addEventListener("resize", onVideoReady);
+    }
+
     return () => {
       cancelAnimationFrame(initRaf);
       clearTimeout(muteTimer);
@@ -77,10 +84,16 @@ function useRemoteVideoActive(isLocal, stream) {
       trackCleanups.forEach((fn) => fn());
       stream.removeEventListener("addtrack", handleAddTrack);
       stream.removeEventListener("removetrack", handleRemoveTrack);
+      if (el) {
+        el.removeEventListener("loadedmetadata", onVideoReady);
+        el.removeEventListener("loadeddata", onVideoReady);
+        el.removeEventListener("playing", onVideoReady);
+        el.removeEventListener("resize", onVideoReady);
+      }
     };
-  }, [isLocal, stream]);
+  }, [isLocal, stream, trackVersion, videoRef]);
 
-  return hasLiveVideo;
+  return !isLocal && Boolean(stream) && hasLiveVideo;
 }
 
 export default function VideoGrid({
@@ -414,22 +427,47 @@ function VideoTile({
   recordingExcluded = false,
   onTogglePin,
 }) {
-  const { id, name, isHost, isLocal, initials, stream, inclusiveMode } = participant;
+  const { id, name, isHost, isLocal, initials, stream, trackVersion = 0, inclusiveMode } = participant;
   const remoteVideoRef = useRef(null);
-  const hasLiveVideo = useRemoteVideoActive(isLocal, stream);
+  const hasLiveVideo = useRemoteVideoActive(isLocal, stream, trackVersion, remoteVideoRef);
   const [mirror, setMirror] = useState(true);
 
   useEffect(() => {
     const el = remoteVideoRef.current;
-    if (!isLocal && el && stream) {
+    if (isLocal || !el) return undefined;
+
+    if (!stream) {
+      el.srcObject = null;
+      return undefined;
+    }
+
+    const ensurePlaying = () => {
       if (el.srcObject !== stream) {
         el.srcObject = stream;
       }
-      el.play().catch((err) => console.debug("Remote play paused:", err));
-    } else if (!isLocal && el && !stream) {
-      el.srcObject = null;
-    }
-  }, [isLocal, stream, hasLiveVideo, isMainStage]);
+      el.muted = true;
+      el.play().catch((err) => console.debug("Remote video play paused:", err));
+    };
+
+    ensurePlaying();
+
+    const onAddTrack = (e) => {
+      if (e.track?.kind === "video") ensurePlaying();
+    };
+    const onLoaded = () => {
+      if (el.paused) el.play().catch(() => {});
+    };
+
+    stream.addEventListener("addtrack", onAddTrack);
+    el.addEventListener("loadedmetadata", onLoaded);
+    el.addEventListener("loadeddata", onLoaded);
+
+    return () => {
+      stream.removeEventListener("addtrack", onAddTrack);
+      el.removeEventListener("loadedmetadata", onLoaded);
+      el.removeEventListener("loadeddata", onLoaded);
+    };
+  }, [isLocal, stream, trackVersion, hasLiveVideo, isMainStage]);
 
   const showVideo = isLocal ? isCameraOn : Boolean(stream && isCameraOn !== false && hasLiveVideo);
 
@@ -464,6 +502,7 @@ function VideoTile({
           data-participant={id}
           autoPlay
           playsInline
+          muted
           style={{
             width: "100%",
             height: "100%",

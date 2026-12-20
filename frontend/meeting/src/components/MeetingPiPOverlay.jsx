@@ -16,7 +16,7 @@ function MiniTile({ participant, localStream, isCameraOn, isMuted }) {
 
   // Which stream to attach: local uses the passed localStream, remote uses peer stream
   const attachStream = isLocal ? localStream : stream;
-  const showVideo = isLocal ? isCameraOn : !participant.isVideoOff;
+  const showVideo = isLocal ? isCameraOn : Boolean(stream && participant.isCameraOn !== false);
 
   useEffect(() => {
     if (!showVideo) return;
@@ -266,7 +266,7 @@ export default function MeetingPiPOverlay({
               key={pinned.id}
               participant={pinned}
               localStream={pinned.isLocal ? localStream : null}
-              isCameraOn={pinned.isLocal ? isCameraOn : !pinned.isVideoOff}
+              isCameraOn={pinned.isLocal ? isCameraOn : pinned.isCameraOn !== false}
               isMuted={pinned.isLocal ? isMuted : pinned.isMuted}
             />
             {/* navigation arrows + participant name */}

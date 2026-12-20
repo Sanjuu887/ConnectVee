@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { LuVolume2, LuVolumeX } from "react-icons/lu";
 import { useTheme } from "../../context/ThemeContext";
+import {
+  isIntroSoundEnabled,
+  playConnectVeeIntroSound,
+  setIntroSoundEnabled,
+} from "../../utils/introSound";
 import { getInfinityElapsedSec } from "./infinitySync";
 import "../../styles/splash.css";
 
@@ -30,7 +36,32 @@ export default function SplashScreen({ onStartExit, onComplete }) {
   const currentRef = useRef({ rx: 0, ry: 0, gx: 50, gy: 45 });
   const exitingRef = useRef(false);
   const [exiting, setExiting] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => isIntroSoundEnabled());
+  const soundCleanupRef = useRef(null);
   const [mountElapsed] = useState(() => getInfinityElapsedSec());
+
+  useEffect(() => {
+    soundCleanupRef.current = playConnectVeeIntroSound();
+    return () => {
+      soundCleanupRef.current?.();
+      soundCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      setIntroSoundEnabled(next);
+      if (!next) {
+        soundCleanupRef.current?.();
+        soundCleanupRef.current = null;
+      } else {
+        soundCleanupRef.current?.();
+        soundCleanupRef.current = playConnectVeeIntroSound();
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const exitTimer = setTimeout(() => {
@@ -354,6 +385,23 @@ export default function SplashScreen({ onStartExit, onComplete }) {
           Connecting Beyond Boundaries
         </span>
       </div>
+
+      {/* Unobtrusive Intro Sound Toggle (only on Landing Splash) */}
+      <button
+        type="button"
+        onClick={handleToggleSound}
+        aria-label={soundEnabled ? "Disable intro sound" : "Enable intro sound"}
+        title={soundEnabled ? "Disable intro sound" : "Enable intro sound"}
+        className="fixed bottom-5 right-5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md cursor-pointer transition-opacity opacity-70 hover:opacity-100"
+        style={{
+          background: isLight ? "rgba(255,255,255,0.75)" : "rgba(15,23,34,0.72)",
+          borderColor: isLight ? "rgba(10,15,20,0.12)" : "rgba(125,211,252,0.22)",
+          color: isLight ? "#0a0f14" : "#e2e8f0",
+        }}
+      >
+        {soundEnabled ? <LuVolume2 className="w-3.5 h-3.5" /> : <LuVolumeX className="w-3.5 h-3.5" />}
+        <span className="hidden sm:inline">{soundEnabled ? "Sound" : "Muted"}</span>
+      </button>
     </div>
   );
 }

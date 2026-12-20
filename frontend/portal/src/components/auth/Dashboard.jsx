@@ -40,6 +40,10 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import {
+  PAGE_THEME_ITEMS,
+  formatMaskedUid,
+} from "../../utils/themePreferences";
+import {
   logout,
   getValidIdToken,
   resendVerificationEmail,
@@ -162,14 +166,24 @@ function writeSeenMeetingIds(uid, ids) {
 const Dashboard = () => {
   const navigate = useNavigate();
   const { currentUser, userProfile, tokenReady, loading: authLoading, refreshUserProfile } = useAuth();
-  const { theme, toggleTheme, setTheme } = useTheme();
+  const {
+    theme,
+    globalTheme,
+    pageThemes,
+    setTheme,
+    setPageTheme,
+    resetPageThemes,
+    getThemeForPage,
+  } = useTheme();
   const isLight = theme === "light";
 
-  const [activeNav, setActiveNav] = useState("overview"); // "overview" | "meetings"
+  const [activeNav, setActiveNav] = useState("overview"); // "overview" | "meetings" | "settings"
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [settingsCategory, setSettingsCategory] = useState("profile"); // "profile" | "appearance" | "security" | "about"
+  const [revealUid, setRevealUid] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
 
   const [meetingId, setMeetingId] = useState("");
   const [meetingName, setMeetingName] = useState("");
@@ -370,7 +384,12 @@ const Dashboard = () => {
 
   const withUserParams = (url) => {
     const sep = url.includes("?") ? "&" : "?";
-    return `${url}${sep}uname=${encodeURIComponent(displayName)}&uemail=${encodeURIComponent(email)}&uinitials=${encodeURIComponent(initials)}&theme=${encodeURIComponent(theme)}`;
+    const isLockerTarget = url.includes("/locker") || url.includes("/meeting/");
+    const targetTheme = getThemeForPage(isLockerTarget ? "locker" : "meeting");
+    const collabThemeParam = isLockerTarget
+      ? ""
+      : `&ctheme=${encodeURIComponent(getThemeForPage("collaboration"))}`;
+    return `${url}${sep}uname=${encodeURIComponent(displayName)}&uemail=${encodeURIComponent(email)}&uinitials=${encodeURIComponent(initials)}&theme=${encodeURIComponent(targetTheme)}${collabThemeParam}`;
   };
 
   const fetchScheduledMeetings = useCallback(async () => {
@@ -869,7 +888,12 @@ const Dashboard = () => {
   }, [activeNav, scheduledMeetings, markScheduledMeetingsRead]);
 
   useEffect(() => {
-    document.title = activeNav === "meetings" ? "ConnectVee · Meetings" : "ConnectVee · Dashboard";
+    document.title =
+      activeNav === "meetings"
+        ? "ConnectVee · Meetings"
+        : activeNav === "settings"
+          ? "ConnectVee · Settings"
+          : "ConnectVee · Dashboard";
   }, [activeNav]);
 
   useEffect(() => {
@@ -1424,9 +1448,10 @@ const Dashboard = () => {
       id: "settings",
       label: "Settings",
       icon: LuSettings,
+      active: activeNav === "settings",
       onClick: () => {
         setSettingsCategory("profile");
-        setShowAccountModal(true);
+        setActiveNav("settings");
         setMobileSidebarOpen(false);
       },
     },
@@ -1613,13 +1638,19 @@ const Dashboard = () => {
                 </span>
                 <span className="text-[var(--dash-subtle)] hidden sm:inline">/</span>
                 <span className="cv-dash-display text-[17px] font-medium tracking-[-0.02em] truncate">
-                  {activeNav === "meetings" ? "Meetings & Schedule" : "Overview"}
+                  {activeNav === "meetings"
+                    ? "Meetings & Schedule"
+                    : activeNav === "settings"
+                      ? "Settings"
+                      : "Overview"}
                 </span>
               </div>
               <p className="hidden md:block text-[11.5px] text-[var(--dash-muted)] truncate">
                 {activeNav === "meetings"
                   ? "Manage scheduled rooms and launch upcoming sessions."
-                  : "Instant rooms, upcoming schedule, and Smart Locker activity."}
+                  : activeNav === "settings"
+                    ? "Profile identity, page-wise appearance, and Smart Locker privacy."
+                    : "Instant rooms, upcoming schedule, and Smart Locker activity."}
               </p>
             </div>
           </div>
@@ -1686,17 +1717,6 @@ const Dashboard = () => {
               )}
             </div>
 
-            {/* Theme Toggle */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={`Switch to ${isLight ? "dark" : "light"} theme`}
-              title={`Switch to ${isLight ? "dark" : "light"} theme`}
-              className="w-9 h-9 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface)] hover:bg-[var(--dash-surface-hover)] text-[var(--dash-ink)] flex items-center justify-center cursor-pointer transition-colors"
-            >
-              {isLight ? <LuMoon className="w-4 h-4" /> : <LuSun className="w-4 h-4" />}
-            </button>
-
             {/* Profile Dropdown */}
             <div ref={profileRef} className="relative">
               <button
@@ -1733,7 +1753,7 @@ const Dashboard = () => {
                     onClick={() => {
                       setShowProfile(false);
                       setSettingsCategory("profile");
-                      setShowAccountModal(true);
+                      setActiveNav("settings");
                     }}
                     className="w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-xl text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer"
                   >
@@ -1745,7 +1765,7 @@ const Dashboard = () => {
                     onClick={() => {
                       setShowProfile(false);
                       setSettingsCategory("appearance");
-                      setShowAccountModal(true);
+                      setActiveNav("settings");
                     }}
                     className="w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-xl text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer"
                   >
@@ -1904,7 +1924,509 @@ const Dashboard = () => {
             </section>
           )}
 
+          {/* Full-Size Settings Workspace View */}
+          {activeNav === "settings" && (
+            <section
+              aria-label="Settings"
+              className="cv-dash-card rounded-[24px] p-5 sm:p-6 lg:p-7 min-h-[calc(100vh-140px)] flex flex-col lg:flex-row gap-6"
+            >
+              {/* Settings Category Navigation */}
+              <nav
+                aria-label="Settings categories"
+                className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-2 lg:pb-0 lg:w-56 xl:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--dash-border)] lg:pr-5"
+              >
+                {[
+                  { id: "profile", label: "Profile", icon: LuUser },
+                  { id: "appearance", label: "Appearance", icon: isLight ? LuSun : LuMoon },
+                  { id: "security", label: "Privacy & Security", icon: LuShieldCheck },
+                  { id: "about", label: "About", icon: LuCircleHelp },
+                ].map((cat) => {
+                  const Icon = cat.icon;
+                  const active = settingsCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setSettingsCategory(cat.id);
+                        setSecPwError("");
+                        setSecPwSuccess("");
+                      }}
+                      className={`inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                        active
+                          ? "bg-[var(--dash-accent-soft)] text-[var(--dash-accent)] border border-[var(--dash-border-strong)]"
+                          : "text-[var(--dash-muted)] hover:text-[var(--dash-ink)] hover:bg-[var(--dash-surface-hover)] border border-transparent"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{cat.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Settings Content Area */}
+              <div className="flex-1 min-w-0 max-w-4xl space-y-6">
+                {settingsCategory === "profile" && (
+                  <div className="space-y-5">
+                    <div>
+                      <h2 className="cv-dash-display text-2xl font-medium">Profile</h2>
+                      <p className="text-xs sm:text-sm text-[var(--dash-muted)] mt-1">
+                        Manage how your name appears across Portal, Meeting rooms, and Smart Locker.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-4 p-4 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)]">
+                      <div className="w-14 h-14 rounded-full bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)] text-base font-bold flex items-center justify-center shrink-0">
+                        {initials}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-base font-semibold truncate">{displayName}</div>
+                        <div className="text-xs text-[var(--dash-muted)] truncate">{email}</div>
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={handleSaveDisplayName}
+                      className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-3"
+                    >
+                      <label
+                        htmlFor="cv-settings-display-name"
+                        className="block cv-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-muted)]"
+                      >
+                        Display Name
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <input
+                          id="cv-settings-display-name"
+                          type="text"
+                          value={profileNameInput}
+                          maxLength={50}
+                          onChange={(e) => {
+                            setProfileNameInput(e.target.value);
+                            if (profileNameError) setProfileNameError("");
+                            if (profileNameSuccess) setProfileNameSuccess("");
+                          }}
+                          placeholder="Enter your display name"
+                          className="cv-dash-input flex-1 px-3.5 py-2.5 text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingProfileName}
+                          className="cv-dash-primary-btn px-5 py-2.5 text-xs shrink-0"
+                        >
+                          {savingProfileName ? "Saving..." : "Save Name"}
+                        </button>
+                      </div>
+                      <p className="text-xs text-[var(--dash-subtle)]">
+                        Your account email, authentication identity, meeting ownership, and recordings remain unchanged.
+                      </p>
+                      {profileNameError && (
+                        <p role="alert" className="text-xs font-medium text-[var(--dash-danger)]">
+                          {profileNameError}
+                        </p>
+                      )}
+                      {profileNameSuccess && (
+                        <p role="status" className="text-xs font-medium text-[var(--dash-success)]">
+                          {profileNameSuccess}
+                        </p>
+                      )}
+                    </form>
+
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div className="p-4 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)]">
+                        <div className="cv-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-subtle)] mb-1">
+                          Sign-In Provider
+                        </div>
+                        <div className="text-sm font-semibold capitalize">
+                          {storedUser.provider || "Firebase Auth"}
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)]">
+                        <div className="cv-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-subtle)] mb-1">
+                          Email Verification
+                        </div>
+                        <div
+                          className={`text-sm font-semibold ${
+                            currentUser?.emailVerified
+                              ? "text-[var(--dash-success)]"
+                              : "text-[var(--dash-warning)]"
+                          }`}
+                        >
+                          {currentUser?.emailVerified ? "Verified" : "Unverified"}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {settingsCategory === "appearance" && (
+                  <div className="space-y-6">
+                    <div>
+                      <h2 className="cv-dash-display text-2xl font-medium">Appearance</h2>
+                      <p className="text-xs sm:text-sm text-[var(--dash-muted)] mt-1">
+                        Dark Mode is enabled by default for new users. Customize global or page-wise themes independently.
+                      </p>
+                    </div>
+
+                    {/* Global Default Theme */}
+                    <div className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="text-sm font-semibold">Global Default Theme</div>
+                        <div className="text-xs text-[var(--dash-muted)] mt-0.5">
+                          Used for any page without an explicit page-wise preference.
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 shrink-0">
+                        {["dark", "light"].map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setTheme(mode)}
+                            className={`px-4 py-2 rounded-full text-xs font-medium capitalize cursor-pointer transition-colors ${
+                              globalTheme === mode
+                                ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                                : "border border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-muted)] hover:text-[var(--dash-ink)]"
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Page-wise Theme Preferences */}
+                    <div className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--dash-border)]">
+                        <div>
+                          <h3 className="text-sm font-semibold">Page-wise Theme Preferences</h3>
+                          <p className="text-xs text-[var(--dash-muted)] mt-0.5">
+                            Choose Light or Dark independently for each ConnectVee surface without affecting other pages.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={resetPageThemes}
+                          className="px-3 py-1.5 rounded-full border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] text-[11px] font-medium text-[var(--dash-muted)] hover:text-[var(--dash-ink)] hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors"
+                        >
+                          Reset overrides
+                        </button>
+                      </div>
+
+                      <div className="divide-y divide-[var(--dash-border)]">
+                        {PAGE_THEME_ITEMS.map((item) => {
+                          const override = pageThemes?.[item.key] || "";
+                          const effective = override || globalTheme;
+                          return (
+                            <div
+                              key={item.key}
+                              className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-sm font-medium">{item.label}</span>
+                                  <span className="cv-dash-mono text-[10px] px-2 py-0.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-muted)] uppercase">
+                                    {override ? override : `Default (${effective})`}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[var(--dash-muted)] mt-0.5">
+                                  {item.description}
+                                </p>
+                              </div>
+                              <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[var(--dash-surface)] border border-[var(--dash-border)] shrink-0">
+                                {[
+                                  { id: "", label: "Default" },
+                                  { id: "dark", label: "Dark" },
+                                  { id: "light", label: "Light" },
+                                ].map((opt) => (
+                                  <button
+                                    key={opt.label}
+                                    type="button"
+                                    onClick={() => setPageTheme(item.key, opt.id)}
+                                    className={`px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                                      override === opt.id
+                                        ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                                        : "text-[var(--dash-muted)] hover:text-[var(--dash-ink)]"
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Devices shortcut */}
+                    <div className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-semibold">Audio &amp; Video Devices</div>
+                        <div className="text-xs text-[var(--dash-muted)] mt-0.5">
+                          Test camera and microphone input before joining meetings.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowDeviceModal(true)}
+                        className="px-4 py-2 rounded-full border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer shrink-0"
+                      >
+                        Test Devices
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {settingsCategory === "security" && (
+                  <div className="space-y-5">
+                    <div>
+                      <h2 className="cv-dash-display text-2xl font-medium">Privacy &amp; Security</h2>
+                      <p className="text-xs sm:text-sm text-[var(--dash-muted)] mt-1">
+                        Account isolation, Smart Locker User UID, and password protection controls.
+                      </p>
+                    </div>
+
+                    {/* Smart Locker User UID (Private by default) */}
+                    <div className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-semibold text-sm">
+                          <LuShieldCheck className="w-4 h-4 text-[var(--dash-accent)]" />
+                          <span>Smart Locker User UID</span>
+                        </div>
+                        <span className="cv-dash-mono text-[10px] px-2.5 py-0.5 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-muted)] uppercase">
+                          Private
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--dash-muted)] leading-relaxed">
+                        Another ConnectVee user may ask for this UID when granting you read-only access to a shared Smart Meeting Locker recording. It is kept private by default and never grants access on its own—every request is verified server-side against your authenticated session.
+                      </p>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <div
+                          data-testid="locker-uid-value"
+                          className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] font-mono text-xs sm:text-sm truncate select-all"
+                        >
+                          {revealUid
+                            ? currentUser?.uid || "Unavailable"
+                            : formatMaskedUid(currentUser?.uid)}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setRevealUid((prev) => !prev)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] text-xs font-medium hover:bg-[var(--dash-surface-hover)] cursor-pointer transition-colors"
+                          >
+                            {revealUid ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                            <span>{revealUid ? "Hide" : "Reveal"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!currentUser?.uid}
+                            onClick={async () => {
+                              if (!currentUser?.uid) return;
+                              try {
+                                await navigator.clipboard.writeText(currentUser.uid);
+                                setCopiedUid(true);
+                                setTimeout(() => setCopiedUid(false), 2000);
+                              } catch { /* ignore */ }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {copiedUid ? <LuCheck className="w-3.5 h-3.5" /> : <LuCopy className="w-3.5 h-3.5" />}
+                            <span>{copiedUid ? "Copied" : "Copy UID"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Smart Locker Privacy Status */}
+                    <div className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-2.5 text-xs">
+                      <div className="flex items-center gap-2 font-semibold text-sm">
+                        <LuLock className="w-4 h-4 text-[var(--dash-success)]" />
+                        <span>Smart Meeting Locker Privacy</span>
+                      </div>
+                      <p className="text-[var(--dash-muted)] leading-relaxed">
+                        Saved recordings, transcripts, and AI summaries remain private to your ConnectVee account
+                        {currentUser?.email ? ` (${currentUser.email})` : ""} unless you explicitly grant access.
+                      </p>
+                      <div className="grid sm:grid-cols-2 gap-3 pt-1">
+                        <div className="p-3 rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface)] flex items-center justify-between">
+                          <span className="text-[var(--dash-muted)]">Locker status</span>
+                          <span className="font-semibold text-[var(--dash-ink)]">
+                            {lockerLocked ? "Locked" : "Unlocked"}
+                          </span>
+                        </div>
+                        <div className="p-3 rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface)] flex items-center justify-between">
+                          <span className="text-[var(--dash-muted)]">Password protection</span>
+                          <span className="font-semibold text-[var(--dash-ink)]">
+                            {lockerHasPassword ? "Enabled" : "Not set"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Change / Set Locker Password */}
+                    <form
+                      onSubmit={handleUpdateLockerPasswordInSettings}
+                      className="p-4 sm:p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2 font-semibold text-sm">
+                        <LuKeyRound className="w-4 h-4 text-[var(--dash-accent)]" />
+                        <span>{lockerHasPassword ? "Change Locker Password" : "Set Smart Locker Password"}</span>
+                      </div>
+                      <p className="text-[var(--dash-muted)] leading-relaxed">
+                        {lockerHasPassword
+                          ? "Update the password required to unlock your Smart Meeting Locker."
+                          : "Create a password (at least 6 characters) to protect your locked recordings."}
+                      </p>
+
+                      {lockerHasPassword && (
+                        <div>
+                          <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                            Current Password
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showSecCurrentPw ? "text" : "password"}
+                              value={secCurrentPw}
+                              onChange={(e) => {
+                                setSecCurrentPw(e.target.value);
+                                setSecPwError("");
+                                setSecPwSuccess("");
+                              }}
+                              placeholder="Enter current password"
+                              className="cv-dash-input pl-3 pr-9 py-2.5"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSecCurrentPw((prev) => !prev)}
+                              aria-label={showSecCurrentPw ? "Hide current password" : "Show current password"}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer"
+                            >
+                              {showSecCurrentPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          <div className="mt-1 text-right">
+                            <button
+                              type="button"
+                              onClick={openResetLockerModal}
+                              className="text-[11px] font-medium text-[var(--dash-accent)] hover:underline cursor-pointer"
+                            >
+                              Forgot Locker password?
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                            {lockerHasPassword ? "New Password" : "Password"}
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showSecNewPw ? "text" : "password"}
+                              value={secNewPw}
+                              onChange={(e) => {
+                                setSecNewPw(e.target.value);
+                                setSecPwError("");
+                                setSecPwSuccess("");
+                              }}
+                              placeholder="At least 6 characters"
+                              className="cv-dash-input pl-3 pr-9 py-2.5"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSecNewPw((prev) => !prev)}
+                              aria-label={showSecNewPw ? "Hide new password" : "Show new password"}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--dash-muted)] hover:text-[var(--dash-ink)] cursor-pointer"
+                            >
+                              {showSecNewPw ? <LuEyeOff className="w-3.5 h-3.5" /> : <LuEye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block cv-dash-mono text-[10px] uppercase tracking-[0.08em] text-[var(--dash-muted)] mb-1">
+                            Confirm {lockerHasPassword ? "New " : ""}Password
+                          </label>
+                          <input
+                            type={showSecNewPw ? "text" : "password"}
+                            value={secConfirmPw}
+                            onChange={(e) => {
+                              setSecConfirmPw(e.target.value);
+                              setSecPwError("");
+                              setSecPwSuccess("");
+                            }}
+                            placeholder="Re-enter password"
+                            className="cv-dash-input px-3 py-2.5"
+                          />
+                        </div>
+                      </div>
+
+                      {secPwError && (
+                        <p role="alert" className="text-xs font-medium text-[var(--dash-danger)]">
+                          {secPwError}
+                        </p>
+                      )}
+                      {secPwSuccess && (
+                        <p role="status" className="text-xs font-medium text-[var(--dash-success)]">
+                          {secPwSuccess}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="submit"
+                          disabled={savingSecPw}
+                          className="cv-dash-primary-btn px-5 py-2 text-xs disabled:opacity-50"
+                        >
+                          {savingSecPw
+                            ? "Saving..."
+                            : lockerHasPassword
+                              ? "Update Password"
+                              : "Set Locker Password"}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {settingsCategory === "about" && (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="cv-dash-display text-2xl font-medium">About ConnectVee</h2>
+                      <p className="text-xs sm:text-sm text-[var(--dash-muted)] mt-1">
+                        Communicate Conversations Beyond Boundaries.
+                      </p>
+                    </div>
+                    <div className="p-5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-3 text-xs sm:text-sm text-[var(--dash-muted)] leading-relaxed">
+                      <p>
+                        ConnectVee combines WebRTC video meetings, real-time Inclusive Communication (Speech-to-Sign, Sign-to-Speech, and Live Captions), AI Meeting Assistance, Live Collaboration, ReLive rewind, and Smart Meeting Locker in one unified platform.
+                      </p>
+                      <div className="grid sm:grid-cols-3 gap-3 pt-2">
+                        <div className="p-3 rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface)]">
+                          <div className="cv-dash-mono text-[10px] uppercase text-[var(--dash-subtle)]">Frontends</div>
+                          <div className="text-xs font-semibold text-[var(--dash-ink)] mt-0.5">Portal, Meeting, Collab (Vercel)</div>
+                        </div>
+                        <div className="p-3 rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface)]">
+                          <div className="cv-dash-mono text-[10px] uppercase text-[var(--dash-subtle)]">Backends</div>
+                          <div className="text-xs font-semibold text-[var(--dash-ink)] mt-0.5">FastAPI &amp; AI Assistant (Render)</div>
+                        </div>
+                        <div className="p-3 rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface)]">
+                          <div className="cv-dash-mono text-[10px] uppercase text-[var(--dash-subtle)]">Realtime Collab</div>
+                          <div className="text-xs font-semibold text-[var(--dash-ink)] mt-0.5">Convex &amp; Liveblocks</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Upcoming Meetings & Recent Activity */}
+          {activeNav !== "settings" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Upcoming Meetings */}
             <div className={activeNav === "meetings" ? "lg:col-span-12" : "lg:col-span-7"}>
@@ -2387,6 +2909,7 @@ const Dashboard = () => {
               );
             })()}
           </div>
+          )}
         </main>
       </div>
 
