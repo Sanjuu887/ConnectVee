@@ -71,11 +71,19 @@ from config import (
 )
 from models.platform_store import PlatformDatabaseUnavailableError, platform_store
 from routes.admin import bootstrap_admin_from_env, router as admin_router
+from routes.analytics import admin_analytics_router, public_router as analytics_public_router
 from routes.feedback import router as feedback_router
 from routes.inclusive import ASSETS as INCLUSIVE_TRACKER, router as inclusive_router
 from routes.notifications import router as notifications_router
 from routes.rooms import active_rooms, router as rooms_router
 from routes.scheduled import router as scheduled_router
+from services.analytics import (
+    hash_identifier,
+    safe_record_error,
+    safe_record_event,
+    sanitize_path,
+    validate_analytics_config,
+)
 from services.recording_consent import invalidate_recording, publish_recording_state, require_recording_grant
 
 # ── Groq API (same key as ai-backend) ──
@@ -220,6 +228,7 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     platform_store.init()
+    validate_analytics_config()
     bootstrap_admin_from_env()
     try:
         yield
@@ -282,13 +291,149 @@ app.add_middleware(
     allow_credentials=ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Type"],
+    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Type", "X-Request-ID"],
 )
+
+import secrets as _secrets
+
+
+def _observe_http_analytics(method: str, path: str, status_code: int, corr_id: str) -> None:
+    if method == "OPTIONS" or path == "/health" or path.startswith("/analytics") or path.startswith("/admin/analytics"):
+        return
+    clean_path = sanitize_path(path)
+    # Server-authoritative platform activity counters (never trust clients for these).
+    if method == "POST" and clean_path == "/create-room" and status_code == 200:
+        safe_record_event(event_type="meeting_created", app="backend", page_path=clean_path, feature="meetings")
+    elif method == "POST" and clean_path == "/room/:roomId/signaling-ticket" and status_code == 200:
+        safe_record_event(event_type="meeting_join_success", app="backend", page_path=clean_path, feature="meetings")
+    elif method == "POST" and clean_path == "/room/:roomId/request-join" and status_code >= 400:
+        safe_record_event(
+            event_type="meeting_join_failed",
+            app="backend",
+            page_path=clean_path,
+            feature="meetings",
+            outcome="failure",
+            error_code=f"http_{status_code}",
+        )
+    elif method == "POST" and clean_path == "/room/:roomId/collaboration-ticket" and status_code == 200:
+        safe_record_event(event_type="collaboration_used", app="backend", page_path=clean_path, feature="collaboration")
+    elif method == "POST" and clean_path == "/save-meeting" and status_code == 200:
+        safe_record_event(event_type="recording_created", app="backend", page_path=clean_path, feature="recording")
+    elif method == "GET" and clean_path == "/video/:file" and status_code in (200, 206):
+        safe_record_event(event_type="recording_playback", app="backend", page_path=clean_path, feature="recording")
+    elif method == "POST" and clean_path in ("/translate", "/summarize/:id") and status_code == 200:
+        safe_record_event(event_type="assistant_used", app="backend", page_path=clean_path, feature="ai_assistant")
+
+    if status_code >= 400 and not clean_path.startswith("/inclusive/tracker"):
+        if status_code == 503 and "database" in clean_path:
+            category = "db_failure"
+        elif clean_path in ("/save-meeting", "/video/:file") and status_code >= 500:
+            category = "recording_failure"
+        elif status_code in (401, 403):
+            category = "auth_failure"
+        elif status_code >= 500:
+            category = "http_5xx"
+        else:
+            category = "http_4xx"
+        feature = (
+            "recording" if clean_path in ("/save-meeting", "/video/:file", "/meetings")
+            else "collaboration" if "collaboration" in clean_path
+            else "ai_assistant" if clean_path in ("/translate", "/summarize/:id")
+            else "meetings" if clean_path.startswith("/room") or clean_path == "/create-room"
+            else "auth" if status_code in (401, 403)
+            else "api"
+        )
+        safe_record_error(
+            category=category,
+            message=f"{method} {clean_path} returned HTTP {status_code}",
+            app="backend",
+            endpoint=clean_path,
+            http_status=status_code,
+            feature=feature,
+            correlation_id=corr_id,
+        )
+
+
+from starlette.background import BackgroundTask, BackgroundTasks
+
+
+def _schedule_background(response: Response, func, *args) -> None:
+    def _safe_runner():
+        try:
+            func(*args)
+        except Exception as exc:
+            print(f"[monitoring] Background analytics task failed: {type(exc).__name__}", file=sys.stderr)
+
+    new_task = BackgroundTask(_safe_runner)
+    existing = response.background
+    if existing is None:
+        response.background = new_task
+    elif isinstance(existing, BackgroundTasks):
+        existing.tasks.append(new_task)
+    else:
+        combined = BackgroundTasks()
+        combined.tasks.append(existing)
+        combined.tasks.append(new_task)
+        response.background = combined
+
+
+@app.middleware("http")
+async def request_monitoring_middleware(request: Request, call_next):
+    corr_id = (request.headers.get("x-request-id") or "").strip()[:64] or f"req-{_secrets.token_hex(6)}"
+    request.state.correlation_id = corr_id
+    path = request.url.path
+    try:
+        response = await call_next(request)
+    except PlatformDatabaseUnavailableError:
+        resp = JSONResponse(
+            status_code=503,
+            content={"detail": "Service temporarily unavailable. Please retry.", "request_id": corr_id},
+            headers={"X-Request-ID": corr_id},
+        )
+        _schedule_background(
+            resp,
+            lambda: safe_record_error(
+                category="db_failure",
+                message=f"Database unavailable during {request.method} {sanitize_path(path)}",
+                app="backend",
+                endpoint=path,
+                http_status=503,
+                feature="database",
+                correlation_id=corr_id,
+            ),
+        )
+        return resp
+    except Exception as exc:
+        resp = JSONResponse(
+            status_code=500,
+            content={"detail": "An unexpected server error occurred.", "request_id": corr_id},
+            headers={"X-Request-ID": corr_id},
+        )
+        _schedule_background(
+            resp,
+            lambda: safe_record_error(
+                category="api_exception",
+                message=f"Unhandled {type(exc).__name__} on {request.method} {sanitize_path(path)}",
+                app="backend",
+                endpoint=path,
+                http_status=500,
+                feature="api",
+                correlation_id=corr_id,
+            ),
+        )
+        return resp
+    response.headers["X-Request-ID"] = corr_id
+    if request.method != "OPTIONS" and path != "/health" and not path.startswith("/analytics") and not path.startswith("/admin/analytics"):
+        _schedule_background(response, _observe_http_analytics, request.method, path, response.status_code, corr_id)
+    return response
+
 
 app.include_router(rooms_router)
 app.include_router(inclusive_router)
 app.include_router(feedback_router)
 app.include_router(admin_router)
+app.include_router(analytics_public_router)
+app.include_router(admin_analytics_router)
 app.include_router(notifications_router)
 app.include_router(scheduled_router)
 app.mount("/inclusive/tracker", StaticFiles(directory=INCLUSIVE_TRACKER), name="inclusive-tracker")

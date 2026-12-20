@@ -5,6 +5,7 @@ import {
   DEFAULT_SPLASH_HOLD_MS,
   isIntroSoundEnabled,
   playConnectVeeIntroSound,
+  resolveIntroSoundToggleAction,
   setIntroSoundEnabled,
 } from "../../utils/introSound";
 import { getInfinityElapsedSec } from "./infinitySync";
@@ -40,8 +41,11 @@ export default function SplashScreen({ onStartExit, onComplete }) {
   const [soundEnabled, setSoundEnabled] = useState(() => isIntroSoundEnabled());
   const [soundBlocked, setSoundBlocked] = useState(false);
   const soundEnabledRef = useRef(soundEnabled);
+  const soundBlockedRef = useRef(soundBlocked);
   const soundCleanupRef = useRef(null);
   const soundButtonRef = useRef(null);
+  const removeGestureListenersRef = useRef(() => {});
+  const splashStartedAtRef = useRef(null);
   const [mountElapsed] = useState(() => getInfinityElapsedSec());
 
   useEffect(() => {
@@ -49,8 +53,14 @@ export default function SplashScreen({ onStartExit, onComplete }) {
   }, [soundEnabled]);
 
   useEffect(() => {
+    soundBlockedRef.current = soundBlocked;
+  }, [soundBlocked]);
+
+  useEffect(() => {
     let cancelled = false;
     let gestureListenerAttached = false;
+    splashStartedAtRef.current =
+      typeof performance !== "undefined" ? performance.now() : 0;
 
     const removeGestureListeners = () => {
       if (!gestureListenerAttached) return;
@@ -58,15 +68,23 @@ export default function SplashScreen({ onStartExit, onComplete }) {
       window.removeEventListener("pointerdown", onFirstGesture);
       window.removeEventListener("keydown", onFirstGesture);
     };
+    removeGestureListenersRef.current = removeGestureListeners;
+
+    const getElapsedMs = () =>
+      typeof performance !== "undefined" && splashStartedAtRef.current !== null
+        ? Math.max(0, performance.now() - splashStartedAtRef.current)
+        : 0;
 
     const startSound = (fromUserGesture = false) => {
       soundCleanupRef.current?.();
       soundCleanupRef.current = playConnectVeeIntroSound({
         holdMs: SPLASH_HOLD_MS,
+        elapsedMs: fromUserGesture ? getElapsedMs() : 0,
         fromUserGesture,
         onStateChange: (state) => {
           if (cancelled) return;
           if (state === "blocked") {
+            soundBlockedRef.current = true;
             setSoundBlocked(true);
             if (!fromUserGesture && !gestureListenerAttached && !exitingRef.current && soundEnabledRef.current) {
               gestureListenerAttached = true;
@@ -74,6 +92,7 @@ export default function SplashScreen({ onStartExit, onComplete }) {
               window.addEventListener("keydown", onFirstGesture, { passive: true });
             }
           } else if (state === "playing") {
+            soundBlockedRef.current = false;
             setSoundBlocked(false);
             removeGestureListeners();
           } else if (state === "skipped" || state === "stopped") {
@@ -102,6 +121,7 @@ export default function SplashScreen({ onStartExit, onComplete }) {
     return () => {
       cancelled = true;
       removeGestureListeners();
+      removeGestureListenersRef.current = () => {};
       soundCleanupRef.current?.();
       soundCleanupRef.current = null;
     };
@@ -109,20 +129,35 @@ export default function SplashScreen({ onStartExit, onComplete }) {
 
   const handleToggleSound = (event) => {
     event.stopPropagation();
-    const next = !soundEnabled;
-    soundEnabledRef.current = next;
-    setSoundEnabled(next);
-    setIntroSoundEnabled(next);
+    removeGestureListenersRef.current();
+    const { nextEnabled, shouldPlay } = resolveIntroSoundToggleAction({
+      enabled: soundEnabledRef.current,
+      blocked: soundBlockedRef.current,
+    });
+    soundEnabledRef.current = nextEnabled;
+    soundBlockedRef.current = false;
+    setSoundEnabled(nextEnabled);
+    setIntroSoundEnabled(nextEnabled);
     soundCleanupRef.current?.();
     soundCleanupRef.current = null;
     setSoundBlocked(false);
-    if (next && !exitingRef.current) {
+    if (shouldPlay && !exitingRef.current) {
+      const elapsedMs =
+        typeof performance !== "undefined" && splashStartedAtRef.current !== null
+          ? Math.max(0, performance.now() - splashStartedAtRef.current)
+          : 0;
       soundCleanupRef.current = playConnectVeeIntroSound({
         holdMs: SPLASH_HOLD_MS,
+        elapsedMs,
         fromUserGesture: true,
         onStateChange: (state) => {
-          if (state === "blocked") setSoundBlocked(true);
-          else if (state === "playing") setSoundBlocked(false);
+          if (state === "blocked") {
+            soundBlockedRef.current = true;
+            setSoundBlocked(true);
+          } else if (state === "playing") {
+            soundBlockedRef.current = false;
+            setSoundBlocked(false);
+          }
         },
       });
     }

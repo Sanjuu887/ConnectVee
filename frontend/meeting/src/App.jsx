@@ -1,6 +1,11 @@
-import { Component, lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Component, lazy, Suspense, useEffect } from "react";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import ConnectVeeLoader from "./components/ConnectVeeLoader";
+import {
+  installMeetingErrorMonitoring,
+  trackMeetingError,
+  trackMeetingPageView,
+} from "./utils/analytics";
 
 const StartScreen = lazy(() => import("./pages/StartScreen"));
 const MeetingUI = lazy(() => import("./components/MeetingUI"));
@@ -23,6 +28,11 @@ class AppErrorBoundary extends Component {
 
   componentDidCatch(error, info) {
     console.error("[ConnectVee ErrorBoundary]", error, info);
+    trackMeetingError({
+      category: "meeting_ui",
+      message: error?.message || "Meeting UI crash",
+      feature: "error_boundary",
+    });
   }
 
   render() {
@@ -67,9 +77,21 @@ class AppErrorBoundary extends Component {
   }
 }
 
+function MeetingAnalyticsTracker() {
+  const location = useLocation();
+  useEffect(() => {
+    installMeetingErrorMonitoring();
+  }, []);
+  useEffect(() => {
+    trackMeetingPageView(location.pathname);
+  }, [location.pathname]);
+  return null;
+}
+
 export default function App() {
   return (
     <AppErrorBoundary>
+      <MeetingAnalyticsTracker />
       <Suspense
         fallback={
           <ConnectVeeLoader

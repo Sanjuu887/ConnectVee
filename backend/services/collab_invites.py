@@ -5,18 +5,23 @@ from time import monotonic
 from fastapi import HTTPException, WebSocketDisconnect
 
 
+WHITEBOARD_NOTIFY_COOLDOWN_MS = 60_000
+
+
 def collab_state(room):
     return room.setdefault(
         "collab_invite",
         {
             "active": False,
             "revision": 0,
+            "shareType": "document",
             "documentTitle": "",
             "fileId": None,
             "hostId": room.get("recording_host") or "",
             "hostName": room.get("host", "Host"),
             "statuses": {},
             "updatedAt": 0,
+            "lastWhiteboardNotifyAt": 0,
         },
     )
 
@@ -54,6 +59,7 @@ def build_collab_payload(room, member_id):
         "appType": "room-collaboration-state",
         "revision": state["revision"],
         "active": bool(state["active"]),
+        "shareType": state.get("shareType", "document"),
         "documentTitle": state["documentTitle"],
         "fileId": state["fileId"],
         "hostId": state["hostId"],
@@ -76,17 +82,37 @@ async def publish_collab_state(room, recipient=None):
             pass
 
 
-async def start_collab_invite(room, host_member, document_title: str, file_id=None):
+async def start_collab_invite(room, host_member, document_title: str, file_id=None, share_type: str = "document"):
     state = collab_state(room)
-    clean_title = (document_title or "Shared Collaboration Document").strip()[:200] or "Shared Collaboration Document"
-    new_doc = (
-        not state["active"]
-        or (file_id and file_id != state.get("fileId"))
-        or clean_title != state.get("documentTitle")
-    )
+    now_ms = int(monotonic() * 1000)
+    normalized_type = "whiteboard" if share_type == "whiteboard" else "document"
+    default_title = "Shared Whiteboard" if normalized_type == "whiteboard" else "Shared Collaboration Document"
+    clean_title = (document_title or default_title).strip()[:200] or default_title
+
+    if normalized_type == "whiteboard":
+        last_wb_at = int(state.get("lastWhiteboardNotifyAt") or 0)
+        if (
+            state.get("active")
+            and state.get("shareType") == "whiteboard"
+            and last_wb_at > 0
+            and now_ms - last_wb_at < WHITEBOARD_NOTIFY_COOLDOWN_MS
+        ):
+            return state
+        new_session = True
+        state["lastWhiteboardNotifyAt"] = now_ms
+        state["fileId"] = None
+    else:
+        new_session = (
+            not state["active"]
+            or state.get("shareType") != "document"
+            or (file_id and file_id != state.get("fileId"))
+            or clean_title != state.get("documentTitle")
+        )
+        state["fileId"] = str(file_id)[:128] if file_id else state.get("fileId")
+
     state["active"] = True
+    state["shareType"] = normalized_type
     state["documentTitle"] = clean_title
-    state["fileId"] = str(file_id)[:128] if file_id else state.get("fileId")
     state["hostId"] = host_member["id"]
     state["hostName"] = host_member.get("name", "Host")
     state["statuses"][host_member["id"]] = "accepted"
@@ -96,10 +122,15 @@ async def start_collab_invite(room, host_member, document_title: str, file_id=No
         current = state["statuses"].get(member_id)
         if current == "revoked":
             continue
-        if current != "accepted" and (new_doc or current != "declined"):
+        if normalized_type == "whiteboard":
+            # Notify participants who aren't already marked accepted; a fresh session
+            # also re-invites participants who declined an earlier session.
+            if current != "accepted" or (new_session and member_id not in room.get("active_collab_members", set())):
+                state["statuses"][member_id] = "pending"
+        elif current != "accepted" and (new_session or current != "declined"):
             state["statuses"][member_id] = "pending"
     state["revision"] += 1
-    state["updatedAt"] = int(monotonic() * 1000)
+    state["updatedAt"] = now_ms
     await publish_collab_state(room)
     return state
 

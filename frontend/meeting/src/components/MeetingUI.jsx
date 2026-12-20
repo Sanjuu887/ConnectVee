@@ -41,6 +41,7 @@ import PreJoinStudio from "./PreJoinStudio";
 import ConnectVeeLoader from "./ConnectVeeLoader";
 import { useTheme } from "../features/theme.jsx";
 import { createMeetingAudioMix } from "../features/meetingAudioMix";
+import { resolveInitialMeetingMode } from "../features/meetingMode";
 import { rewindMimeType } from "../features/rewindBuffer";
 import ChatPanel from "./ChatPanel";
 import EmojiRain from "./EmojiRain";
@@ -194,14 +195,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const [meetingName, setMeetingName] = useState(
     meetingNameFromState || "Meeting",
   );
-  const [sessionMode, setSessionMode] = useState(() =>
-    admission.mode === "inclusive" || searchParams.get("mode") === "inclusive"
-      ? "inclusive"
-      : "normal",
-  );
+  const initialMode = resolveInitialMeetingMode(admission, searchParams.get("mode"));
+  const [sessionMode, setSessionMode] = useState(initialMode);
   const inclusiveMode = sessionMode === "inclusive";
-  const [inclusivePanelOpen, setInclusivePanelOpen] = useState(() =>
-    admission.mode === "inclusive" || searchParams.get("mode") === "inclusive",
+  const [inclusivePanelOpen, setInclusivePanelOpen] = useState(
+    initialMode === "inclusive",
   );
   const [showModeLockedModal, setShowModeLockedModal] = useState(false);
   const [admittingIds, setAdmittingIds] = useState({});
@@ -430,6 +428,18 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
             body: JSON.stringify({
               document_title: event.data?.documentTitle || "Shared Collaboration Document",
               file_id: event.data?.fileId || null,
+              share_type: "document",
+            }),
+          });
+        } catch { /* ignore */ }
+      } else if (msgType === "cv-collab-whiteboard-shared" && isHost) {
+        try {
+          await roomFetch(roomId, "collaboration-share", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              document_title: event.data?.documentTitle || "Shared Whiteboard",
+              share_type: "whiteboard",
             }),
           });
         } catch { /* ignore */ }
@@ -3124,7 +3134,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold truncate">Collaboration Invitation</p>
+                    <p className="text-xs font-bold truncate">
+                      {collabInvite.shareType === "whiteboard"
+                        ? "Whiteboard Sharing"
+                        : "Collaboration Invitation"}
+                    </p>
                     <span
                       className="cv-mono text-[9px] uppercase px-2 py-0.5 rounded-full shrink-0"
                       style={{ background: "var(--cv-accent-soft)", color: "var(--cv-accent)" }}
@@ -3133,10 +3147,13 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                     </span>
                   </div>
                   <p className="text-[11px] mt-0.5 truncate" style={{ color: "var(--cv-text-muted)" }}>
-                    {collabInvite.hostName || "Host"} opened a shared document
+                    {collabInvite.shareType === "whiteboard"
+                      ? `${collabInvite.hostName || "Host"} started updating the whiteboard`
+                      : `${collabInvite.hostName || "Host"} opened a shared document`}
                   </p>
                   <p className="text-xs font-semibold mt-1 truncate">
-                    {collabInvite.documentTitle || "Shared Document"}
+                    {collabInvite.documentTitle ||
+                      (collabInvite.shareType === "whiteboard" ? "Shared Whiteboard" : "Shared Document")}
                   </p>
                 </div>
               </div>
@@ -3148,7 +3165,12 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                   className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50 transition-opacity"
                   style={{ background: "var(--cv-accent)" }}
                 >
-                  <CheckCircle2 size={14} /> {collabRespondBusy === "accept" ? "Opening..." : "Accept"}
+                  <CheckCircle2 size={14} />{" "}
+                  {collabRespondBusy === "accept"
+                    ? "Opening..."
+                    : collabInvite.shareType === "whiteboard"
+                      ? "Open Whiteboard"
+                      : "Accept"}
                 </button>
                 <button
                   type="button"

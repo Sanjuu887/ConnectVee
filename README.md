@@ -92,7 +92,7 @@ Supports two-way communication between hearing and Deaf or hard-of-hearing parti
 
 - Provides shared documents, presentations, whiteboards, and room file sharing.
 - Supports real-time multi-user editing and live presence.
-- Automatically sends room invitations when the host opens collaboration.
+- Automatically sends room invitations when the host opens collaboration, shares a document, or starts drawing/adding content on the shared whiteboard (with cooldown deduplication).
 - Enforces host-controlled permissions (View Only default, edit requests, and Manage Access / revocation).
 
 ### 5.4 ReLive – Meeting Rewind
@@ -107,6 +107,12 @@ Supports two-way communication between hearing and Deaf or hard-of-hearing parti
 - Generates full transcripts and structured AI summaries.
 - Supports owner-controlled sharing and revocation by user UID.
 - Lets users lock and unlock their personal Locker (with main-account re-authenticated password reset that preserves existing recordings) and export notes in `.txt` and `.md` formats.
+
+### 5.6 Admin Analytics & Error Monitoring
+
+- Available inside `/admin` under **Analytics & Monitoring** (separate admin authentication, RBAC-protected).
+- Tracks first-party anonymous website traffic (excluding bots and admin routes), auth outcomes, server-authoritative meeting/collaboration/assistant/recording counts, live Firebase Auth registered-user totals (when Admin SDK credentials are configured), and sanitized runtime/API error logs.
+- Backed by schema migration v3 (`analytics_meta`, `analytics_events`, `monitoring_errors`); set `ANALYTICS_HASH_SALT` in production for stable visitor/user hashes across restarts. See [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md).
 
 > **Additional Capabilities & Scope Note:** ConnectVee also includes live speaker-attributed captions, peer-to-peer WebRTC video conferencing, and meeting scheduling with Brevo email invitations. Real-time multilingual speech-to-speech translation is not currently implemented; the active release focuses on English sign-and-speech workflows and post-meeting text translation inside Smart Meeting Locker.
 

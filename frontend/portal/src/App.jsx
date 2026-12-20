@@ -24,6 +24,7 @@ import Dashboard from "./components/auth/Dashboard";
 import AdminLoginPage from "./components/admin/AdminLoginPage";
 import AdminDashboard from "./components/admin/AdminDashboard";
 import { verifyAdminSession, hasStoredAdminSession } from "./utils/adminAuth";
+import { installGlobalErrorMonitoring, trackPageView } from "./utils/analytics";
 
 // Protected Route Component — requires both authenticated and email-verified session
 const ProtectedRoute = ({ children }) => {
@@ -259,10 +260,15 @@ function RouteTitleManager() {
   }, [location.pathname, syncRouteTheme]);
 
   useEffect(() => {
+    installGlobalErrorMonitoring("portal");
+  }, []);
+
+  useEffect(() => {
     const title = PORTAL_TITLES[location.pathname];
     if (title) {
       document.title = title;
     }
+    trackPageView(location.pathname, "portal");
   }, [location.pathname]);
 
   return null;

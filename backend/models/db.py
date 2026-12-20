@@ -218,6 +218,56 @@ with conn:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_owner ON scheduled_meetings(owner_uid, date_time ASC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS analytics_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS analytics_events (
+            event_id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            app TEXT NOT NULL,
+            page_path TEXT,
+            visitor_id_hash TEXT,
+            user_uid_hash TEXT,
+            session_id_hash TEXT,
+            feature TEXT,
+            outcome TEXT NOT NULL DEFAULT 'success',
+            error_code TEXT,
+            environment TEXT NOT NULL DEFAULT 'development',
+            is_bot BOOLEAN NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_created ON analytics_events(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_type ON analytics_events(event_type, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_visitor ON analytics_events(visitor_id_hash, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_user ON analytics_events(user_uid_hash, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_app ON analytics_events(app, created_at DESC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS monitoring_errors (
+            error_id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            message TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            app TEXT NOT NULL,
+            endpoint TEXT,
+            http_status INTEGER,
+            environment TEXT NOT NULL DEFAULT 'development',
+            feature TEXT,
+            correlation_id TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_created ON monitoring_errors(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_severity ON monitoring_errors(severity, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_app ON monitoring_errors(app, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_category ON monitoring_errors(category, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_fingerprint ON monitoring_errors(fingerprint, created_at DESC)")
 
 
 LOCKER_PASSWORD_MIN_LEN = 6

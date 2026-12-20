@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  LuChartLine,
   LuCircleCheck,
   LuChevronLeft,
   LuChevronRight,
@@ -21,6 +22,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { adminFetch, logoutAdmin } from "../../utils/adminAuth";
 import { formatDateOnly, formatTimeOnly } from "../../utils/dateTime";
 import { ConnectVeeEmblem } from "../landing/CinematicNavbar";
+import AdminAnalyticsPanel from "./AdminAnalyticsPanel";
 import "../../styles/dashboard.css";
 
 const STATUS_OPTIONS = [
@@ -74,6 +76,7 @@ export default function AdminDashboard({ admin }) {
   const { theme, toggleTheme } = useTheme();
   const isLight = theme === "light";
 
+  const [activeSection, setActiveSection] = useState("feedback"); // "feedback" | "analytics"
   const [stats, setStats] = useState(null);
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
@@ -358,6 +361,38 @@ export default function AdminDashboard({ admin }) {
       </header>
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Admin Navigation */}
+        <nav aria-label="Admin sections" className="flex flex-wrap items-center gap-2 border-b border-[var(--dash-border)] pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveSection("feedback")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              activeSection === "feedback"
+                ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                : "border border-[var(--dash-border)] text-[var(--dash-muted)] hover:bg-[var(--dash-surface-hover)]"
+            }`}
+          >
+            <LuInbox className="w-3.5 h-3.5" />
+            <span>Feedback Management</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection("analytics")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              activeSection === "analytics"
+                ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                : "border border-[var(--dash-border)] text-[var(--dash-muted)] hover:bg-[var(--dash-surface-hover)]"
+            }`}
+          >
+            <LuChartLine className="w-3.5 h-3.5" />
+            <span>Analytics &amp; Monitoring</span>
+          </button>
+        </nav>
+
+        {activeSection === "analytics" ? (
+          <AdminAnalyticsPanel isLight={isLight} />
+        ) : (
+        <>
         {/* Heading + Refresh */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -788,6 +823,8 @@ export default function AdminDashboard({ admin }) {
             </div>
           )}
         </div>
+        </>
+        )}
       </main>
     </div>
   );

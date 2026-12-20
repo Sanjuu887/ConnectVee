@@ -15,9 +15,9 @@ FastAPI publishes interactive OpenAPI schemas at `http://localhost:8000/docs`. I
 | `GET /room/{room_id}` | Public (room lookup) | Read room metadata, participant count, and active mode |
 | `DELETE /room/{room_id}` | Host Bearer | Close an active room |
 | `PATCH /room/{room_id}/schedule` | Internal / Host | Update scheduled room timing metadata |
-| `POST /room/{room_id}/request-join` | Public / Optional Bearer | Request admission in the Pre-Join Lobby and receive a guest credential |
+| `POST /room/{room_id}/request-join` | Public / Optional Bearer | Request admission in the Pre-Join Lobby and receive a guest credential (supports `rejoin: true` from Lobby to atomically evict stale sockets, revoke old tickets, and switch unlocked mode) |
 | `POST /room/{room_id}/cancel-join` | Guest / Bearer | Cancel a pending lobby join request |
-| `POST /room/{room_id}/mode` | Member credential | Switch participant Normal / Inclusive mode |
+| `POST /room/{room_id}/mode` | Member credential | Lock/confirm participant Normal / Inclusive mode before WS connect (returns `423` when switching while locked) |
 | `GET /room/{room_id}/pending` | Host Bearer | List pending lobby join requests |
 | `POST /room/{room_id}/approve/{user_id}` | Host Bearer | Approve a pending participant |
 | `POST /room/{room_id}/reject/{user_id}` | Host Bearer | Reject a pending participant |
@@ -26,7 +26,7 @@ FastAPI publishes interactive OpenAPI schemas at `http://localhost:8000/docs`. I
 | `POST /room/{room_id}/signaling-ticket` | Member credential | Mint a short-lived, one-use WebSocket `/ws` ticket |
 | `POST /room/{room_id}/collaboration-ticket` | Member credential | Mint a signed admission ticket for Collaboration (`:3000`) |
 | `GET /room/{room_id}/collaboration-state` | Member credential | Read active room collaboration state & member statuses |
-| `POST /room/{room_id}/collaboration-share` | Host Bearer | Start/broadcast collaboration document invite to room members |
+| `POST /room/{room_id}/collaboration-share` | Host Bearer | Start/broadcast collaboration document or whiteboard (`share_type: "whiteboard"`, 60 s cooldown) invite to room members |
 | `POST /room/{room_id}/collaboration-respond` | Member credential | Accept or decline a room collaboration invitation |
 | `POST /room/{room_id}/collaboration-access` | Host Bearer | Grant or revoke participant collaboration access |
 | `POST /room/{room_id}/collaboration-verify` | Bridge secret | Internal endpoint for Collaboration workspace ticket verification |
@@ -41,6 +41,19 @@ FastAPI publishes interactive OpenAPI schemas at `http://localhost:8000/docs`. I
 | `POST /inclusive/translate` | Sequence English text into validated sign gloss tokens and clip URLs |
 | `GET /inclusive/clips/{filename}` | Serve `.mp4` sign clips or cached OpenCV/Pillow `.gif` animations (`202` while generating) |
 | `GET /inclusive/tracker/*` | Serve static MediaPipe Holistic assets and TCN classifier files (`model.json`, weights binary) |
+
+### Analytics & Error Monitoring (`backend/routes/analytics.py`)
+
+| Method & Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `POST /analytics/event` | Public (rate-limited, allowlisted) | Ingest client-observable events (`page_view`, auth outcomes, client failures); excludes bots & `/admin` traffic and rejects server-authoritative events |
+| `POST /analytics/error` | Public (rate-limited, sanitized) | Ingest sanitized frontend runtime/UI errors (strips JWTs, Bearer headers, emails, JSON-quoted secrets, `AIza...` keys, query strings) |
+| `GET /admin/analytics/overview` | Admin Bearer | Overview KPIs, UTC trend series, tracking start date, and Firebase Auth user totals (when Admin SDK is configured) |
+| `GET /admin/analytics/website` | Admin Bearer | Unique visitors, page views, new vs returning split, conversion rate, and top pages |
+| `GET /admin/analytics/users` | Admin Bearer | Firebase registered totals, signup/login events, DAU/WAU/MAU, and returning users |
+| `GET /admin/analytics/meetings` | Admin Bearer | Server-authoritative meetings, joins, collaboration, AI assistant, and recording activity |
+| `GET /admin/analytics/errors` | Admin Bearer | Error summary, trends, top recurring fingerprints, and filtered/paginated error logs |
+| `POST /admin/analytics/cleanup` | Admin Bearer | Prune expired analytics events and error logs (`event_days`, `error_days`) |
 
 ### Smart Meeting Locker, Playback & AI Summarization (`backend/main.py`)
 

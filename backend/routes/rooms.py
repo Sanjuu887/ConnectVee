@@ -238,6 +238,43 @@ async def check_room(room_id: str, invite: str = ""):
     }
 
 
+async def _finalize_departed_participant(room, room_id, member, *, joined_at=None, emit_leave=True, recording_changed=False):
+    user_id = member["id"]
+    if member.get("firebase_uid") and joined_at is not None:
+        platform_store.finalize_meeting_attendance(
+            room_id=room_id,
+            user_uid=member["firebase_uid"],
+            duration_seconds=max(1, int(monotonic() - joined_at)),
+        )
+    if recording_changed:
+        await publish_recording_state(room)
+    if emit_leave:
+        for uid, ws in list(room["participants"].items()):
+            try:
+                await ws.send_json({
+                    "type": "user-left",
+                    "userId": user_id
+                })
+            except (RuntimeError, WebSocketDisconnect, OSError):
+                pass
+        if "collab_invite" in room and room["collab_invite"].get("active"):
+            await publish_collab_state(room)
+        await clear_collab_presence(room, room_id, member)
+
+
+def _remove_member_recording_vote(room, user_id):
+    if "recording" not in room:
+        return False
+    room["recording"]["votes"].pop(user_id, None)
+    if user_id == room.get("recording_host") or not any(
+        room["recording"]["votes"].get(peer) is True for peer in room["participants"]
+    ):
+        invalidate_recording(room)
+    else:
+        room["recording"]["revision"] += 1
+    return True
+
+
 @router.post("/room/{room_id}/request-join")
 async def request_join(room_id: str, request: Request):
     room = room_for(room_id)
@@ -279,6 +316,10 @@ async def request_join(room_id: str, request: Request):
         else None
     )
     requested_mode = "inclusive" if body.get("mode") == "inclusive" else "normal"
+    rejoin = body.get("rejoin") is True
+    evicted_socket = None
+    evicted_joined_at = None
+    recording_changed = False
 
     if member is None:
         name = resolved_user_name or ((claims.get("name") or "Participant") if claims else "Guest")
@@ -288,14 +329,39 @@ async def request_join(room_id: str, request: Request):
             guest_secret = secrets.token_urlsafe(32)
             room["guests"][digest(guest_secret)] = member["id"]
         member["mode"] = requested_mode
-    elif member["id"] not in room["participants"]:
+    elif member["status"] == "rejected" and member["role"] != "host":
+        # Rejected non-hosts cannot alter room mode/name or regain access via rejoin.
+        pass
+    elif member["id"] not in room["participants"] or rejoin:
         # Re-entering via Pre-Join Lobby allows editing display name and selecting mode before room connect.
+        # Perform eviction, ticket revocation, consent clearing, and mode reset synchronously before awaiting
+        # so the previous socket can never process a frame under the new mode or inherit old session state.
+        evicted_socket = room["participants"].pop(member["id"], None)
+        room["tickets"] = {k: v for k, v in room["tickets"].items() if v["member"] != member["id"]}
+        room["collaboration"] = {k: v for k, v in room["collaboration"].items() if v["member"] != member["id"]}
+        if evicted_socket is not None:
+            evicted_joined_at = member.pop("joined_at", None)
+            recording_changed = _remove_member_recording_vote(room, member["id"])
         if resolved_user_name:
             member["name"] = resolved_user_name
         member["mode"] = requested_mode
         member["mode_locked"] = False
         if member["status"] == "rejected" and member["role"] == "host":
             member["status"] = "approved"
+
+    if evicted_socket is not None:
+        try:
+            await evicted_socket.close(code=1000)
+        except (RuntimeError, WebSocketDisconnect, OSError):
+            pass
+        await _finalize_departed_participant(
+            room,
+            room_id,
+            member,
+            joined_at=evicted_joined_at,
+            emit_leave=member["id"] not in room["participants"],
+            recording_changed=recording_changed,
+        )
 
     if member["status"] == "pending":
         host = room["participants"].get(room["recording_host"])
@@ -442,10 +508,18 @@ async def collaboration_share(room_id: str, request: Request):
     body = await request.json()
     document_title = body.get("document_title", "")
     file_id = body.get("file_id")
+    share_type = body.get("share_type", "document")
+    if not isinstance(share_type, str) or share_type not in ("document", "whiteboard"):
+        share_type = "document"
     if not isinstance(document_title, str) or not document_title.strip():
         raise HTTPException(400, "Document title is required")
-    state = await start_collab_invite(room, host, document_title, file_id=file_id)
-    return {"active": state["active"], "revision": state["revision"], "documentTitle": state["documentTitle"]}
+    state = await start_collab_invite(room, host, document_title, file_id=file_id, share_type=share_type)
+    return {
+        "active": state["active"],
+        "revision": state["revision"],
+        "shareType": state.get("shareType", "document"),
+        "documentTitle": state["documentTitle"],
+    }
 
 
 @router.post("/room/{room_id}/collaboration-respond")
@@ -598,6 +672,7 @@ async def websocket_signaling(websocket: WebSocket):
     room["participants"][user_id] = websocket
     member["mode_locked"] = True
     joined_at = monotonic()
+    member["joined_at"] = joined_at
     participant_total = max(1, len(room["participants"]))
     if member.get("firebase_uid"):
         platform_store.record_meeting_attendance(
@@ -784,33 +859,15 @@ async def websocket_signaling(websocket: WebSocket):
 
         if room["participants"].get(user_id) is websocket:
             del room["participants"][user_id]
-            if member.get("firebase_uid"):
-                platform_store.finalize_meeting_attendance(
-                    room_id=room_id,
-                    user_uid=member["firebase_uid"],
-                    duration_seconds=max(1, int(monotonic() - joined_at)),
-                )
-            if "recording" in room:
-                room["recording"]["votes"].pop(user_id, None)
-                if user_id == room.get("recording_host") or not any(
-                    room["recording"]["votes"].get(peer) is True for peer in room["participants"]
-                ):
-                    invalidate_recording(room)
-                else:
-                    room["recording"]["revision"] += 1
-                await publish_recording_state(room)
-
-            for uid, ws in list(room["participants"].items()):
-
-                try:
-                    await ws.send_json({
-                        "type": "user-left",
-                        "userId": user_id
-                    })
-                except:
-                    pass
-            if "collab_invite" in room and room["collab_invite"].get("active"):
-                await publish_collab_state(room)
-            await clear_collab_presence(room, room_id, member)
+            departed_joined_at = member.pop("joined_at", joined_at)
+            recording_changed = _remove_member_recording_vote(room, user_id)
+            await _finalize_departed_participant(
+                room,
+                room_id,
+                member,
+                joined_at=departed_joined_at,
+                emit_leave=True,
+                recording_changed=recording_changed,
+            )
 
             # Keep admitted membership for reconnect; never promote a guest.

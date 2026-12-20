@@ -291,8 +291,13 @@ export function CollaborationRoom({
   );
   const [roomCollabMembers, setRoomCollabMembers] = useState<RoomCollabMember[]>([]);
   const lastAnnouncedFileRef = useRef<string>("");
+  const lastWhiteboardNotifyAtRef = useRef<number>(0);
 
   const notifyMeetingHost = useCallback((payload: Record<string, unknown>) => {
+    if (payload.type === "cv-collab-doc-shared") {
+      // Switching to a shared document resets whiteboard cooldown so a later whiteboard session notifies again.
+      lastWhiteboardNotifyAtRef.current = 0;
+    }
     const message = { roomId: sessionId, ...payload };
     try {
       if (window.parent && window.parent !== window) {
@@ -917,6 +922,7 @@ export function CollaborationRoom({
       canvasData?: string;
       stickyNotes?: StickyNote[];
       textBoxes?: TextBox[];
+      notify?: boolean;
     }) => {
       if (!meetingId || !canEdit) return;
       const canvas = canvasRef.current;
@@ -927,6 +933,7 @@ export function CollaborationRoom({
 
       const notes = override?.stickyNotes ?? stickyNotesRef.current;
       const boxes = override?.textBoxes ?? textBoxesRef.current;
+      const shouldNotify = override?.notify !== false;
 
       updateWhiteboardMutation({
         meetingId,
@@ -934,15 +941,26 @@ export function CollaborationRoom({
         stickyNotes: JSON.stringify(notes),
         textBoxes: JSON.stringify(boxes),
         updaterId: currentUserId,
-      }).catch((err: any) => {
-        const now = Date.now();
-        if (now - lastWhiteboardSyncErrorAtRef.current > 5000) {
-          lastWhiteboardSyncErrorAtRef.current = now;
-          toast.error(err?.message || "Failed to sync whiteboard changes");
-        }
-      });
+      })
+        .then(() => {
+          if (!shouldNotify || !isHost) return;
+          const now = Date.now();
+          if (now - lastWhiteboardNotifyAtRef.current < 60_000) return;
+          lastWhiteboardNotifyAtRef.current = now;
+          notifyMeetingHost({
+            type: "cv-collab-whiteboard-shared",
+            documentTitle: "Shared Whiteboard",
+          });
+        })
+        .catch((err: any) => {
+          const now = Date.now();
+          if (now - lastWhiteboardSyncErrorAtRef.current > 5000) {
+            lastWhiteboardSyncErrorAtRef.current = now;
+            toast.error(err?.message || "Failed to sync whiteboard changes");
+          }
+        });
     },
-    [meetingId, canEdit, currentUserId, updateWhiteboardMutation],
+    [meetingId, canEdit, isHost, currentUserId, updateWhiteboardMutation, notifyMeetingHost],
   );
 
   // Throttle ref for live sync during drawing (every 300ms)
@@ -998,8 +1016,8 @@ export function CollaborationRoom({
     const clearedData = canvas.toDataURL("image/jpeg", 0.5);
     toast.success("Whiteboard cleared");
 
-    // Sync cleared whiteboard with explicit empty notes/text boxes
-    syncWhiteboard({ canvasData: clearedData, stickyNotes: [], textBoxes: [] });
+    // Sync cleared whiteboard with explicit empty notes/text boxes (do not trigger sharing notification)
+    syncWhiteboard({ canvasData: clearedData, stickyNotes: [], textBoxes: [], notify: false });
     saveStateToHistory({ canvasData: clearedData, stickyNotes: [], textBoxes: [] });
   };
 

@@ -32,54 +32,105 @@ export function shouldPlayIntroSound({
 }
 
 /**
+ * Pure button-click action resolver for the SplashScreen sound button.
+ * When sound is enabled but blocked by browser autoplay policy, clicking
+ * "Play sound" retries playback instead of muting it.
+ */
+export function resolveIntroSoundToggleAction({ enabled = true, blocked = false } = {}) {
+  if (enabled && blocked) {
+    return { nextEnabled: true, shouldPlay: true };
+  }
+  const nextEnabled = !enabled;
+  return { nextEnabled, shouldPlay: nextEnabled };
+}
+
+/**
  * Pure schedule generator synchronizing the rising "zuyyyy" sweep cues to the splash hold
  * and carrying the airy resolve softly into the exit cross-fade (no abrupt cutoff).
+ * Passing `elapsedMs` shifts remaining cues so late gesture-unlocked playback stays in sync.
  */
-export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS) {
+export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS, elapsedMs = 0) {
   const holdSec = Math.max(2.0, Number(holdMs) / 1000);
   const scale = holdSec / 4.35;
+  const elapsedSec = Math.max(0, (Number(elapsedMs) || 0) / 1000);
+  const fullTotalSec = holdSec + 1.1;
+  const baseCues = [
+    {
+      kind: "sweep",
+      startOffsetSec: 0.08 * scale,
+      peakGain: 0.14,
+      baseFreq: 262,
+      peakFreq: 392,
+      endFreq: 330,
+      shimmerGain: 0.036,
+      panStart: -0.22,
+      panEnd: 0.12,
+      durationSec: 1.55 * scale,
+    },
+    {
+      kind: "sweep",
+      startOffsetSec: 1.42 * scale,
+      peakGain: 0.165,
+      baseFreq: 294,
+      peakFreq: 523,
+      endFreq: 392,
+      shimmerGain: 0.044,
+      panStart: 0.16,
+      panEnd: -0.08,
+      durationSec: 1.75 * scale,
+    },
+    {
+      kind: "resolve",
+      startOffsetSec: 2.98 * scale,
+      peakGain: 0.12,
+      baseFreq: 392,
+      peakFreq: 587,
+      endFreq: 523,
+      shimmerGain: 0.026,
+      panStart: -0.06,
+      panEnd: 0,
+      durationSec: 1.85 * scale,
+    },
+  ];
+
+  if (elapsedSec <= 0) {
+    return {
+      totalCloseMs: Math.round(fullTotalSec * 1000),
+      cues: baseCues,
+    };
+  }
+
+  const cues = [];
+  for (const cue of baseCues) {
+    const cueEndSec = cue.startOffsetSec + cue.durationSec;
+    const remainingSec = cueEndSec - elapsedSec;
+    if (remainingSec < 0.3) continue;
+    const shiftedStart = cue.startOffsetSec - elapsedSec;
+    if (shiftedStart >= 0.02) {
+      cues.push({ ...cue, startOffsetSec: shiftedStart });
+    } else {
+      cues.push({
+        ...cue,
+        startOffsetSec: 0.02,
+        durationSec: Math.min(cue.durationSec, Math.max(0.45, remainingSec)),
+      });
+    }
+  }
+
+  const lastEndSec = cues.length
+    ? Math.max(...cues.map((c) => c.startOffsetSec + c.durationSec))
+    : 0;
+  const remainingTotalSec = Math.max(0, fullTotalSec - elapsedSec);
   return {
-    totalCloseMs: Math.round((holdSec + 1.1) * 1000),
-    cues: [
-      {
-        kind: "sweep",
-        startOffsetSec: 0.08 * scale,
-        peakGain: 0.14,
-        baseFreq: 262,
-        peakFreq: 392,
-        endFreq: 330,
-        shimmerGain: 0.036,
-        panStart: -0.22,
-        panEnd: 0.12,
-        durationSec: 1.55 * scale,
-      },
-      {
-        kind: "sweep",
-        startOffsetSec: 1.42 * scale,
-        peakGain: 0.165,
-        baseFreq: 294,
-        peakFreq: 523,
-        endFreq: 392,
-        shimmerGain: 0.044,
-        panStart: 0.16,
-        panEnd: -0.08,
-        durationSec: 1.75 * scale,
-      },
-      {
-        kind: "resolve",
-        startOffsetSec: 2.98 * scale,
-        peakGain: 0.12,
-        baseFreq: 392,
-        peakFreq: 587,
-        endFreq: 523,
-        shimmerGain: 0.026,
-        panStart: -0.06,
-        panEnd: 0,
-        durationSec: 1.85 * scale,
-      },
-    ],
+    totalCloseMs: cues.length
+      ? Math.round(Math.max(lastEndSec + 0.12, remainingTotalSec) * 1000)
+      : 0,
+    cues,
   };
 }
+
+// Track the single active intro sound controller so overlapping playback can never occur.
+let activeStop = null;
 
 /**
  * Play the synchronized subtle ConnectVee intro sound sequence.
@@ -88,6 +139,7 @@ export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS) {
  */
 export function playConnectVeeIntroSound({
   holdMs = DEFAULT_SPLASH_HOLD_MS,
+  elapsedMs = 0,
   fromUserGesture = false,
   onStateChange = null,
 } = {}) {
@@ -105,8 +157,14 @@ export function playConnectVeeIntroSound({
       hasAudioContext: Boolean(AudioCtx),
     })
   ) {
+    activeStop?.({ immediate: true });
     onStateChange?.("skipped");
     return () => {};
+  }
+
+  // Stop any previously active instance immediately before creating a new context.
+  if (activeStop) {
+    activeStop({ immediate: true });
   }
 
   let ctx = null;
@@ -115,6 +173,7 @@ export function playConnectVeeIntroSound({
   let scheduled = false;
   let autoCloseTimer = 0;
   let fadeCloseTimer = 0;
+  let guardTimer = 0;
 
   const closeContextNow = () => {
     if (fadeCloseTimer) {
@@ -131,9 +190,16 @@ export function playConnectVeeIntroSound({
   const stopAll = ({ immediate = false } = {}) => {
     if (closed) return;
     closed = true;
+    if (activeStop === stopAll) {
+      activeStop = null;
+    }
     if (autoCloseTimer) {
       window.clearTimeout(autoCloseTimer);
       autoCloseTimer = 0;
+    }
+    if (guardTimer) {
+      window.clearTimeout(guardTimer);
+      guardTimer = 0;
     }
     if (!ctx || ctx.state === "closed") {
       ctx = null;
@@ -155,6 +221,8 @@ export function playConnectVeeIntroSound({
     }
     closeContextNow();
   };
+
+  activeStop = stopAll;
 
   const scheduleCue = (activeCtx, destinationNode, cue) => {
     const t0 = activeCtx.currentTime + cue.startOffsetSec;
@@ -242,8 +310,13 @@ export function playConnectVeeIntroSound({
 
   const scheduleAllIfRunning = () => {
     if (closed || scheduled || !ctx || ctx.state !== "running") return false;
+    const { cues, totalCloseMs } = computeIntroSoundSchedule(holdMs, elapsedMs);
+    if (cues.length === 0 || totalCloseMs <= 0) {
+      stopAll({ immediate: true });
+      onStateChange?.("skipped");
+      return true;
+    }
     scheduled = true;
-    const { cues, totalCloseMs } = computeIntroSoundSchedule(holdMs);
 
     masterGain = ctx.createGain();
     masterGain.gain.setValueAtTime(1.0, ctx.currentTime);
@@ -294,19 +367,26 @@ export function playConnectVeeIntroSound({
       };
 
       if (resumePromise && typeof resumePromise.then === "function") {
-        const guardTimer = window.setTimeout(() => {
+        guardTimer = window.setTimeout(() => {
+          guardTimer = 0;
           if (!scheduled && !closed && ctx?.state !== "running") {
             handleBlocked();
           }
-        }, fromUserGesture ? 500 : 240);
+        }, fromUserGesture ? 1000 : 240);
 
         resumePromise
           .then(() => {
-            window.clearTimeout(guardTimer);
+            if (guardTimer) {
+              window.clearTimeout(guardTimer);
+              guardTimer = 0;
+            }
             settleCheck();
           })
           .catch(() => {
-            window.clearTimeout(guardTimer);
+            if (guardTimer) {
+              window.clearTimeout(guardTimer);
+              guardTimer = 0;
+            }
             handleBlocked();
           });
       } else {

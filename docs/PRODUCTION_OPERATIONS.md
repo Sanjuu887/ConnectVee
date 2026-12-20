@@ -9,6 +9,7 @@
 | Notification read states | SQLite (`meetings.db`) | Neon PostgreSQL (`DATABASE_URL`) | **Refuses to boot** in production without `DATABASE_URL` |
 | Scheduled meetings & invite tokens | SQLite (`meetings.db`) via FastAPI `/scheduled-meetings` | Neon PostgreSQL (`DATABASE_URL`) | Durable once `DATABASE_URL` is configured |
 | Meetings metadata, transcripts, summaries, shares, history, Locker states | SQLite (`meetings.db`) | Neon PostgreSQL (`DATABASE_URL`) | Durable once `DATABASE_URL` is configured |
+| Analytics events & sanitized error logs (schema v3) | SQLite (`meetings.db`) | Neon PostgreSQL (`DATABASE_URL`) | Tracking starts on first write; no historical backfill |
 | Recording video blobs (`.webm`/`.mp4`) | Local `backend/uploads/` | S3-compatible / Cloudflare R2 (`R2_*` / `S3_*`) | Ephemeral on Render Free until R2/S3 env vars are configured |
 | Live WebRTC room signaling (`active_rooms`) | In-process memory | In-process memory (**must use `--workers 1`**) | Cleared on backend restart; multi-instance horizontal scaling requires Redis/SFU |
 | Inclusive Mode asset cache | `.inclusive-cache/` | Re-generated / ephemeral cache | Safe to recreate automatically |
@@ -21,6 +22,7 @@
 - `DATABASE_URL=postgresql://USER:PASSWORD@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require`
 - `GOOGLE_APPLICATION_CREDENTIALS=/etc/secrets/firebase-service-account.json` (or `FIREBASE_SERVICE_ACCOUNT_JSON`)
 - `LOCKER_MEDIA_TICKET_SECRET=<32+ random bytes>`
+- `ANALYTICS_HASH_SALT=<32+ random bytes>` *(recommended in production for consistent anonymous visitor/user hashes across restarts; without it or `LOCKER_MEDIA_TICKET_SECRET`, an ephemeral process salt is used and a startup error is logged)*
 - `GROQ_API_KEY=<key>`
 - Optional durable video storage (Cloudflare R2 free tier = 10 GB storage, zero egress):
   - `RECORDING_STORAGE_BACKEND=s3`
@@ -66,6 +68,13 @@ python backend/scripts/migrate_sqlite_to_postgres.py --sqlite backend/meetings.d
   "active_rooms": 0
 }
 ```
+
+### Analytics Migration v3, Retention & Rollback
+- On startup, PostgreSQL automatically applies **migration v3** (`analytics_meta`, `analytics_events`, `monitoring_errors`, and UTC-ordered indexes) inside a single transaction; local SQLite creates the same tables idempotently in `backend/models/db.py`.
+- Request-level analytics and error writes run in a safe post-response background task so DB slowness never delays API responses.
+- Firebase Admin SDK credentials (`GOOGLE_APPLICATION_CREDENTIALS` or `FIREBASE_SERVICE_ACCOUNT_JSON`) are required for live registered-user totals; when unavailable, the Admin UI reports `"Unavailable"` rather than zero.
+- Retention cleanup is available via admin-only `POST /admin/analytics/cleanup` (defaults: 180 days events, 90 days errors).
+- Reversible rollback (removes **only** analytics tables and migration v3): `backend/scripts/migrate_analytics_down.sql`.
 
 ## 6. Free-Tier Limits & Upgrade Triggers
 

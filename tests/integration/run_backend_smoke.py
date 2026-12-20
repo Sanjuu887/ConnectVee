@@ -400,7 +400,132 @@ def check_inclusive():
             send(reconnect, "inclusive-sign-state", enabled=True)
             send(reconnect, "inclusive-sign-caption", text="hello")
             assert reconnect.receive_json()["text"] == "hello"
-        print("PASS sign activation, label validation, sender identity, deduplication, room isolation and rejoin")
+
+        # Lobby mode-switch regression tests (Normal <-> Inclusive, stale WS race, lock preserved)
+        from starlette.websockets import WebSocketDisconnect as StarletteWSDisconnect
+        with client.websocket_connect(ticket_url(client, room, listener_headers)) as old_normal_ws:
+            initial = old_normal_ws.receive_json()
+            assert initial["type"] == "room-users"
+            assert initial["mode"] == "normal" and initial["modeLocked"] is True
+
+            # Duplicate connection while mode is locked must still be rejected with 4001.
+            with client.websocket_connect(ticket_url(client, room, listener_headers)) as dup_ws:
+                try:
+                    dup_ws.receive_json()
+                    raise AssertionError("Expected duplicate locked WS to be closed with 4001")
+                except StarletteWSDisconnect as exc:
+                    assert exc.code == 4001
+
+            # Calling request-join WITHOUT rejoin=True (including truthy string) must NOT bypass mode lock.
+            for payload in (
+                {"user_name": "Listener", "mode": "inclusive"},
+                {"user_name": "Listener", "mode": "inclusive", "rejoin": "false"},
+            ):
+                ignored = client.post(
+                    f"/room/{room}/request-join",
+                    headers=listener_headers,
+                    json=payload,
+                )
+                assert ignored.status_code == 200
+                assert ignored.json()["mode"] == "normal" and ignored.json()["mode_locked"] is True
+
+            # Direct /mode switch while locked must still fail with 423.
+            assert client.post(
+                f"/room/{room}/mode",
+                headers=listener_headers,
+                json={"mode": "inclusive"},
+            ).status_code == 423
+
+            # Pre-mint a signaling ticket, collaboration ticket, and recording vote to confirm rejoin revokes them.
+            stale_ticket_url = ticket_url(client, room, listener_headers)
+            collab_res = client.post(f"/room/{room}/collaboration-ticket", headers=listener_headers)
+            assert collab_res.status_code == 200
+            from routes.rooms import active_rooms
+            active_rooms[room].setdefault("recording", {"active": False, "revision": 0, "votes": {}})["votes"][listener_id] = True
+
+            # Explicit Pre-Join Lobby rejoin (Normal -> Inclusive) while old socket is still open.
+            switched = client.post(
+                f"/room/{room}/request-join",
+                headers=listener_headers,
+                json={"user_name": "Listener", "mode": "inclusive", "rejoin": True},
+            )
+            assert switched.status_code == 200
+            assert switched.json()["mode"] == "inclusive" and switched.json()["mode_locked"] is False
+            assert listener_id not in active_rooms[room]["recording"]["votes"]
+            assert not any(v["member"] == listener_id for v in active_rooms[room]["collaboration"].values())
+
+            # Stale pre-rejoin signaling ticket must be rejected with 1008 before accept.
+            try:
+                with client.websocket_connect(stale_ticket_url) as stale_ws:
+                    stale_ws.receive_json()
+                raise AssertionError("Expected stale pre-rejoin ticket to be rejected with 1008")
+            except StarletteWSDisconnect as exc:
+                assert exc.code == 1008
+
+            # Previous WS must be closed so the participant cannot stay active with a switched mode.
+            try:
+                old_normal_ws.receive_json()
+                raise AssertionError("Expected old WS to close on lobby rejoin")
+            except StarletteWSDisconnect as exc:
+                assert exc.code == 1000
+
+        # Rejected non-host cannot alter mode or regain approval via rejoin=True.
+        rejected_id, rejected_headers = fixture_guest(client, room, signer_headers, "RejectedGuest")
+        assert client.post(f"/room/{room}/reject/{rejected_id}", headers=signer_headers).status_code == 200
+        rej_attempt = client.post(
+            f"/room/{room}/request-join",
+            headers=rejected_headers,
+            json={"user_name": "TamperedName", "mode": "inclusive", "rejoin": True},
+        )
+        assert rej_attempt.status_code == 200
+        assert rej_attempt.json()["status"] == "rejected"
+        assert rej_attempt.json()["name"] == "RejectedGuest"
+        assert rej_attempt.json()["mode"] == "normal"
+
+        def receive_room_users(ws):
+            while True:
+                msg = ws.receive_json()
+                if msg.get("type") == "room-users":
+                    return msg
+
+        with client.websocket_connect(ticket_url(client, room, listener_headers)) as inclusive_ws:
+            joined_inc = receive_room_users(inclusive_ws)
+            assert joined_inc["mode"] == "inclusive" and joined_inc["modeLocked"] is True
+            assert client.post(
+                f"/room/{room}/mode",
+                headers=listener_headers,
+                json={"mode": "normal"},
+            ).status_code == 423
+
+        # Reconnect without lobby request-join preserves Inclusive Mode.
+        with client.websocket_connect(ticket_url(client, room, listener_headers)) as reconnect_inc_ws:
+            re_inc = receive_room_users(reconnect_inc_ws)
+            assert re_inc["mode"] == "inclusive" and re_inc["modeLocked"] is True
+
+            # Explicit Pre-Join Lobby rejoin (Inclusive -> Normal) while old socket is still open.
+            switched_back = client.post(
+                f"/room/{room}/request-join",
+                headers=listener_headers,
+                json={"user_name": "Listener", "mode": "normal", "rejoin": True},
+            )
+            assert switched_back.status_code == 200
+            assert switched_back.json()["mode"] == "normal" and switched_back.json()["mode_locked"] is False
+            try:
+                reconnect_inc_ws.receive_json()
+                raise AssertionError("Expected old inclusive WS to close on lobby rejoin")
+            except StarletteWSDisconnect as exc:
+                assert exc.code == 1000
+
+        with client.websocket_connect(ticket_url(client, room, listener_headers)) as normal_ws:
+            joined_norm = receive_room_users(normal_ws)
+            assert joined_norm["mode"] == "normal" and joined_norm["modeLocked"] is True
+            assert client.post(
+                f"/room/{room}/mode",
+                headers=listener_headers,
+                json={"mode": "inclusive"},
+            ).status_code == 423
+
+        print("PASS sign activation, label validation, sender identity, deduplication, room isolation, rejoin and mode switching")
 
 
 def check_locker_storage_policy():

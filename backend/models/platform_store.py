@@ -13,9 +13,15 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from models.analytics_store_helper import (
+    compute_analytics_aggregates,
+    iso_utc,
+    sqlite_utc_ts,
+)
 
 from config import (
     BACKEND_DATA_DIR,
@@ -29,7 +35,7 @@ from config import (
 VALID_STATUSES = ("new", "pending", "in_progress", "resolved")
 VALID_CATEGORIES = ("general", "bug", "feature", "account", "security", "other")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_MIGRATION_VERSION = 2
+_MIGRATION_VERSION = 3
 
 
 class PlatformDatabaseUnavailableError(RuntimeError):
@@ -972,6 +978,278 @@ class SQLitePlatformStore:
             )
             return cur.rowcount > 0
 
+    # ── Analytics & Error Monitoring ──
+    def get_tracking_started_at(self) -> str:
+        db = self._db()
+        row = db.execute("SELECT value FROM analytics_meta WHERE key = 'tracking_started_at'").fetchone()
+        if row and row[0]:
+            return row[0]
+        now_iso = iso_utc(datetime.now(timezone.utc))
+        with db:
+            db.execute(
+                "INSERT OR IGNORE INTO analytics_meta (key, value, updated_at) VALUES ('tracking_started_at', ?, ?)",
+                (now_iso, sqlite_utc_ts(datetime.now(timezone.utc))),
+            )
+        row = db.execute("SELECT value FROM analytics_meta WHERE key = 'tracking_started_at'").fetchone()
+        return row[0] if row and row[0] else now_iso
+
+    def record_analytics_event(
+        self,
+        *,
+        event_id: str,
+        event_type: str,
+        app: str,
+        page_path: Optional[str] = None,
+        visitor_id_hash: Optional[str] = None,
+        user_uid_hash: Optional[str] = None,
+        session_id_hash: Optional[str] = None,
+        feature: Optional[str] = None,
+        outcome: str = "success",
+        error_code: Optional[str] = None,
+        environment: str = "development",
+        is_bot: bool = False,
+        created_at: Optional[datetime] = None,
+    ) -> bool:
+        self.get_tracking_started_at()
+        db = self._db()
+        ts = sqlite_utc_ts(created_at or datetime.now(timezone.utc))
+        with db:
+            cur = db.execute(
+                """
+                INSERT OR IGNORE INTO analytics_events (
+                    event_id, event_type, app, page_path, visitor_id_hash, user_uid_hash,
+                    session_id_hash, feature, outcome, error_code, environment, is_bot, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id, event_type, app, page_path, visitor_id_hash, user_uid_hash,
+                    session_id_hash, feature, outcome, error_code, environment, 1 if is_bot else 0, ts,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def record_monitoring_error(
+        self,
+        *,
+        error_id: str,
+        category: str,
+        severity: str,
+        message: str,
+        fingerprint: str,
+        app: str,
+        endpoint: Optional[str] = None,
+        http_status: Optional[int] = None,
+        environment: str = "development",
+        feature: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        created_at: Optional[datetime] = None,
+    ) -> bool:
+        self.get_tracking_started_at()
+        db = self._db()
+        ts = sqlite_utc_ts(created_at or datetime.now(timezone.utc))
+        with db:
+            cur = db.execute(
+                """
+                INSERT OR IGNORE INTO monitoring_errors (
+                    error_id, category, severity, message, fingerprint, app,
+                    endpoint, http_status, environment, feature, correlation_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    error_id, category, severity, message, fingerprint, app,
+                    endpoint, http_status, environment, feature, correlation_id, ts,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def count_total_recorded_meetings(self) -> int:
+        db = self._db()
+        history_rooms = db.execute("SELECT COUNT(DISTINCT room_id) FROM meeting_history").fetchone()[0]
+        saved_meetings = db.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
+        return int(max(history_rooms or 0, saved_meetings or 0))
+
+    def get_analytics_summary(self, start_dt: datetime, end_dt: datetime) -> dict[str, Any]:
+        db = self._db()
+        tracking_started_at = self.get_tracking_started_at()
+        start_ts = sqlite_utc_ts(start_dt)
+        end_ts = sqlite_utc_ts(end_dt)
+        now = datetime.now(timezone.utc)
+        today_start = sqlite_utc_ts(now.replace(hour=0, minute=0, second=0, microsecond=0))
+        d7_start = sqlite_utc_ts(now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6))
+        d30_start = sqlite_utc_ts(now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=29))
+        now_ts = sqlite_utc_ts(now)
+
+        events = db.execute(
+            """
+            SELECT event_type, app, page_path, visitor_id_hash, user_uid_hash, feature, outcome, created_at
+            FROM analytics_events
+            WHERE is_bot = 0 AND created_at >= ? AND created_at <= ?
+            ORDER BY created_at ASC
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+        bot_excluded = int(
+            db.execute(
+                "SELECT COUNT(*) FROM analytics_events WHERE is_bot = 1 AND created_at >= ? AND created_at <= ?",
+                (start_ts, end_ts),
+            ).fetchone()[0]
+        )
+        prior_visitors = {
+            r[0] for r in db.execute(
+                "SELECT DISTINCT visitor_id_hash FROM analytics_events WHERE is_bot = 0 AND visitor_id_hash IS NOT NULL AND created_at < ?",
+                (start_ts,),
+            ).fetchall()
+        }
+        prior_users = {
+            r[0] for r in db.execute(
+                "SELECT DISTINCT user_uid_hash FROM analytics_events WHERE is_bot = 0 AND user_uid_hash IS NOT NULL AND created_at < ?",
+                (start_ts,),
+            ).fetchall()
+        }
+
+        def _distinct_since(col: str, since_ts: str) -> set[str]:
+            return {
+                r[0] for r in db.execute(
+                    f"SELECT DISTINCT {col} FROM analytics_events WHERE is_bot = 0 AND {col} IS NOT NULL AND created_at >= ? AND created_at <= ?",
+                    (since_ts, now_ts),
+                ).fetchall()
+            }
+
+        errors = db.execute(
+            """
+            SELECT category, severity, app, created_at
+            FROM monitoring_errors
+            WHERE created_at >= ? AND created_at <= ?
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+
+        agg = compute_analytics_aggregates(
+            events_in_range=events,
+            prior_visitors=prior_visitors,
+            prior_users=prior_users,
+            active_users_1d=_distinct_since("user_uid_hash", today_start),
+            active_users_7d=_distinct_since("user_uid_hash", d7_start),
+            active_users_30d=_distinct_since("user_uid_hash", d30_start),
+            visitors_1d=_distinct_since("visitor_id_hash", today_start),
+            visitors_7d=_distinct_since("visitor_id_hash", d7_start),
+            visitors_30d=_distinct_since("visitor_id_hash", d30_start),
+            errors_in_range=errors,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            bot_events_excluded=bot_excluded,
+        )
+        agg["tracking_started_at"] = tracking_started_at
+        agg["meetings"]["persisted_meetings_total"] = self.count_total_recorded_meetings()
+        agg["storage"] = self.storage_info()
+        return agg
+
+    def list_monitoring_errors(
+        self,
+        *,
+        start_dt: datetime,
+        end_dt: datetime,
+        severity: str = "",
+        category: str = "",
+        app: str = "",
+        q: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        db = self._db()
+        start_ts = sqlite_utc_ts(start_dt)
+        end_ts = sqlite_utc_ts(end_dt)
+        where = ["created_at >= ?", "created_at <= ?"]
+        params: list[Any] = [start_ts, end_ts]
+        if severity and severity != "all":
+            where.append("severity = ?")
+            params.append(severity)
+        if category and category != "all":
+            where.append("category = ?")
+            params.append(category)
+        if app and app != "all":
+            where.append("app = ?")
+            params.append(app)
+        if q:
+            like = f"%{q}%"
+            where.append("(message LIKE ? OR endpoint LIKE ? OR correlation_id LIKE ? OR error_id LIKE ?)")
+            params.extend([like, like, like, like])
+        where_sql = f"WHERE {' AND '.join(where)}"
+
+        total = int(db.execute(f"SELECT COUNT(*) FROM monitoring_errors {where_sql}", params).fetchone()[0])
+        offset = (page - 1) * page_size
+        rows = db.execute(
+            f"""
+            SELECT error_id, category, severity, message, fingerprint, app, endpoint,
+                   http_status, environment, feature, correlation_id, created_at
+            FROM monitoring_errors
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+        top_rows = db.execute(
+            """
+            SELECT fingerprint, category, severity, app, endpoint, http_status, message,
+                   COUNT(*) AS occurrences, MAX(created_at) AS last_seen
+            FROM monitoring_errors
+            WHERE created_at >= ? AND created_at <= ?
+            GROUP BY fingerprint
+            ORDER BY occurrences DESC, last_seen DESC
+            LIMIT 10
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+        items = [
+            {
+                "id": r[0],
+                "category": r[1],
+                "severity": r[2],
+                "message": r[3],
+                "fingerprint": r[4],
+                "app": r[5],
+                "endpoint": r[6],
+                "http_status": r[7],
+                "environment": r[8],
+                "feature": r[9],
+                "correlation_id": r[10],
+                "created_at": _iso_utc(r[11]),
+            }
+            for r in rows
+        ]
+        top_errors = [
+            {
+                "fingerprint": r[0],
+                "category": r[1],
+                "severity": r[2],
+                "app": r[3],
+                "endpoint": r[4],
+                "http_status": r[5],
+                "message": r[6],
+                "count": int(r[7]),
+                "last_seen": _iso_utc(r[8]),
+            }
+            for r in top_rows
+        ]
+        return {
+            "items": items,
+            "top_errors": top_errors,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, (total + page_size - 1) // page_size),
+        }
+
+    def prune_analytics_data(self, *, event_days: int = 180, error_days: int = 90) -> dict[str, int]:
+        db = self._db()
+        ev_cutoff = sqlite_utc_ts(datetime.now(timezone.utc) - timedelta(days=max(7, int(event_days))))
+        err_cutoff = sqlite_utc_ts(datetime.now(timezone.utc) - timedelta(days=max(7, int(error_days))))
+        with db:
+            ev_deleted = db.execute("DELETE FROM analytics_events WHERE created_at < ?", (ev_cutoff,)).rowcount
+            err_deleted = db.execute("DELETE FROM monitoring_errors WHERE created_at < ?", (err_cutoff,)).rowcount
+        return {"events_deleted": int(ev_deleted or 0), "errors_deleted": int(err_deleted or 0)}
+
 
 class PostgresPlatformStore:
     """Durable Neon / standard PostgreSQL store using psycopg3 ConnectionPool."""
@@ -1044,7 +1322,7 @@ class PostgresPlatformStore:
                     int(r[0])
                     for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
                 }
-                if _MIGRATION_VERSION not in applied:
+                if 1 not in applied:
                     conn.execute(
                         """
                         CREATE TABLE IF NOT EXISTS feedback (
@@ -1237,6 +1515,67 @@ class PostgresPlatformStore:
                     conn.execute(
                         "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
                         (2,),
+                    )
+                if 3 not in applied:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS analytics_meta (
+                            key TEXT PRIMARY KEY,
+                            value TEXT NOT NULL,
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS analytics_events (
+                            event_id TEXT PRIMARY KEY,
+                            event_type TEXT NOT NULL,
+                            app TEXT NOT NULL,
+                            page_path TEXT,
+                            visitor_id_hash TEXT,
+                            user_uid_hash TEXT,
+                            session_id_hash TEXT,
+                            feature TEXT,
+                            outcome TEXT NOT NULL DEFAULT 'success',
+                            error_code TEXT,
+                            environment TEXT NOT NULL DEFAULT 'production',
+                            is_bot BOOLEAN NOT NULL DEFAULT FALSE,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_created ON analytics_events(created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_type ON analytics_events(event_type, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_visitor ON analytics_events(visitor_id_hash, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_user ON analytics_events(user_uid_hash, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_events_app ON analytics_events(app, created_at DESC)")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS monitoring_errors (
+                            error_id TEXT PRIMARY KEY,
+                            category TEXT NOT NULL,
+                            severity TEXT NOT NULL,
+                            message TEXT NOT NULL,
+                            fingerprint TEXT NOT NULL,
+                            app TEXT NOT NULL,
+                            endpoint TEXT,
+                            http_status INTEGER,
+                            environment TEXT NOT NULL DEFAULT 'production',
+                            feature TEXT,
+                            correlation_id TEXT,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_created ON monitoring_errors(created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_severity ON monitoring_errors(severity, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_app ON monitoring_errors(app, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_category ON monitoring_errors(category, created_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_errors_fingerprint ON monitoring_errors(fingerprint, created_at DESC)")
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
+                        (3,),
                     )
 
     def close(self) -> None:
@@ -2183,6 +2522,311 @@ class PostgresPlatformStore:
                     (meeting_id, owner_uid),
                 )
                 return cur.rowcount > 0
+        return self._run(op)
+
+    # ── Analytics & Error Monitoring ──
+    def get_tracking_started_at(self) -> str:
+        def op(conn):
+            row = conn.execute("SELECT value FROM analytics_meta WHERE key = 'tracking_started_at'").fetchone()
+            if row and row[0]:
+                return row[0]
+            now_iso = iso_utc(datetime.now(timezone.utc))
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO analytics_meta (key, value, updated_at)
+                    VALUES ('tracking_started_at', %s, NOW())
+                    ON CONFLICT (key) DO NOTHING
+                    """,
+                    (now_iso,),
+                )
+            row = conn.execute("SELECT value FROM analytics_meta WHERE key = 'tracking_started_at'").fetchone()
+            return row[0] if row and row[0] else now_iso
+        return self._run(op)
+
+    def record_analytics_event(
+        self,
+        *,
+        event_id: str,
+        event_type: str,
+        app: str,
+        page_path: Optional[str] = None,
+        visitor_id_hash: Optional[str] = None,
+        user_uid_hash: Optional[str] = None,
+        session_id_hash: Optional[str] = None,
+        feature: Optional[str] = None,
+        outcome: str = "success",
+        error_code: Optional[str] = None,
+        environment: str = "production",
+        is_bot: bool = False,
+        created_at: Optional[datetime] = None,
+    ) -> bool:
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO analytics_meta (key, value, updated_at)
+                    VALUES ('tracking_started_at', %s, NOW())
+                    ON CONFLICT (key) DO NOTHING
+                    """,
+                    (iso_utc(datetime.now(timezone.utc)),),
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO analytics_events (
+                        event_id, event_type, app, page_path, visitor_id_hash, user_uid_hash,
+                        session_id_hash, feature, outcome, error_code, environment, is_bot, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (event_id) DO NOTHING
+                    """,
+                    (
+                        event_id, event_type, app, page_path, visitor_id_hash, user_uid_hash,
+                        session_id_hash, feature, outcome, error_code, environment, bool(is_bot),
+                        created_at or datetime.now(timezone.utc),
+                    ),
+                )
+                return cur.rowcount > 0
+        return self._run(op)
+
+    def record_monitoring_error(
+        self,
+        *,
+        error_id: str,
+        category: str,
+        severity: str,
+        message: str,
+        fingerprint: str,
+        app: str,
+        endpoint: Optional[str] = None,
+        http_status: Optional[int] = None,
+        environment: str = "production",
+        feature: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        created_at: Optional[datetime] = None,
+    ) -> bool:
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO analytics_meta (key, value, updated_at)
+                    VALUES ('tracking_started_at', %s, NOW())
+                    ON CONFLICT (key) DO NOTHING
+                    """,
+                    (iso_utc(datetime.now(timezone.utc)),),
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO monitoring_errors (
+                        error_id, category, severity, message, fingerprint, app,
+                        endpoint, http_status, environment, feature, correlation_id, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (error_id) DO NOTHING
+                    """,
+                    (
+                        error_id, category, severity, message, fingerprint, app,
+                        endpoint, http_status, environment, feature, correlation_id,
+                        created_at or datetime.now(timezone.utc),
+                    ),
+                )
+                return cur.rowcount > 0
+        return self._run(op)
+
+    def count_total_recorded_meetings(self) -> int:
+        def op(conn):
+            history_rooms = conn.execute("SELECT COUNT(DISTINCT room_id) FROM meeting_history").fetchone()[0]
+            saved_meetings = conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
+            return int(max(history_rooms or 0, saved_meetings or 0))
+        return self._run(op)
+
+    def get_analytics_summary(self, start_dt: datetime, end_dt: datetime) -> dict[str, Any]:
+        tracking_started_at = self.get_tracking_started_at()
+        now = datetime.now(timezone.utc)
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        d7_start = today_start - timedelta(days=6)
+        d30_start = today_start - timedelta(days=29)
+
+        def op(conn):
+            events = conn.execute(
+                """
+                SELECT event_type, app, page_path, visitor_id_hash, user_uid_hash, feature, outcome, created_at
+                FROM analytics_events
+                WHERE is_bot = FALSE AND created_at >= %s AND created_at <= %s
+                ORDER BY created_at ASC
+                """,
+                (start_dt, end_dt),
+            ).fetchall()
+            bot_excluded = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM analytics_events WHERE is_bot = TRUE AND created_at >= %s AND created_at <= %s",
+                    (start_dt, end_dt),
+                ).fetchone()[0]
+            )
+            prior_visitors = {
+                r[0] for r in conn.execute(
+                    "SELECT DISTINCT visitor_id_hash FROM analytics_events WHERE is_bot = FALSE AND visitor_id_hash IS NOT NULL AND created_at < %s",
+                    (start_dt,),
+                ).fetchall()
+            }
+            prior_users = {
+                r[0] for r in conn.execute(
+                    "SELECT DISTINCT user_uid_hash FROM analytics_events WHERE is_bot = FALSE AND user_uid_hash IS NOT NULL AND created_at < %s",
+                    (start_dt,),
+                ).fetchall()
+            }
+
+            def _distinct_since(col: str, since_dt: datetime) -> set[str]:
+                return {
+                    r[0] for r in conn.execute(
+                        f"SELECT DISTINCT {col} FROM analytics_events WHERE is_bot = FALSE AND {col} IS NOT NULL AND created_at >= %s AND created_at <= %s",
+                        (since_dt, now),
+                    ).fetchall()
+                }
+
+            errors = conn.execute(
+                """
+                SELECT category, severity, app, created_at
+                FROM monitoring_errors
+                WHERE created_at >= %s AND created_at <= %s
+                """,
+                (start_dt, end_dt),
+            ).fetchall()
+
+            agg = compute_analytics_aggregates(
+                events_in_range=events,
+                prior_visitors=prior_visitors,
+                prior_users=prior_users,
+                active_users_1d=_distinct_since("user_uid_hash", today_start),
+                active_users_7d=_distinct_since("user_uid_hash", d7_start),
+                active_users_30d=_distinct_since("user_uid_hash", d30_start),
+                visitors_1d=_distinct_since("visitor_id_hash", today_start),
+                visitors_7d=_distinct_since("visitor_id_hash", d7_start),
+                visitors_30d=_distinct_since("visitor_id_hash", d30_start),
+                errors_in_range=errors,
+                start_dt=start_dt,
+                end_dt=end_dt,
+                bot_events_excluded=bot_excluded,
+            )
+            history_rooms = conn.execute("SELECT COUNT(DISTINCT room_id) FROM meeting_history").fetchone()[0]
+            saved_meetings = conn.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
+            agg["tracking_started_at"] = tracking_started_at
+            agg["meetings"]["persisted_meetings_total"] = int(max(history_rooms or 0, saved_meetings or 0))
+            agg["storage"] = self.storage_info()
+            return agg
+
+        return self._run(op)
+
+    def list_monitoring_errors(
+        self,
+        *,
+        start_dt: datetime,
+        end_dt: datetime,
+        severity: str = "",
+        category: str = "",
+        app: str = "",
+        q: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        def op(conn):
+            where = ["created_at >= %s", "created_at <= %s"]
+            params: list[Any] = [start_dt, end_dt]
+            if severity and severity != "all":
+                where.append("severity = %s")
+                params.append(severity)
+            if category and category != "all":
+                where.append("category = %s")
+                params.append(category)
+            if app and app != "all":
+                where.append("app = %s")
+                params.append(app)
+            if q:
+                like = f"%{q}%"
+                where.append("(message ILIKE %s OR endpoint ILIKE %s OR correlation_id ILIKE %s OR error_id ILIKE %s)")
+                params.extend([like, like, like, like])
+            where_sql = f"WHERE {' AND '.join(where)}"
+
+            total = int(conn.execute(f"SELECT COUNT(*) FROM monitoring_errors {where_sql}", params).fetchone()[0])
+            offset = (page - 1) * page_size
+            rows = conn.execute(
+                f"""
+                SELECT error_id, category, severity, message, fingerprint, app, endpoint,
+                       http_status, environment, feature, correlation_id, created_at
+                FROM monitoring_errors
+                {where_sql}
+                ORDER BY created_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                [*params, page_size, offset],
+            ).fetchall()
+            top_rows = conn.execute(
+                """
+                SELECT fingerprint,
+                       MAX(category) AS category,
+                       MAX(severity) AS severity,
+                       MAX(app) AS app,
+                       MAX(endpoint) AS endpoint,
+                       MAX(http_status) AS http_status,
+                       MAX(message) AS message,
+                       COUNT(*) AS occurrences,
+                       MAX(created_at) AS last_seen
+                FROM monitoring_errors
+                WHERE created_at >= %s AND created_at <= %s
+                GROUP BY fingerprint
+                ORDER BY occurrences DESC, last_seen DESC
+                LIMIT 10
+                """,
+                (start_dt, end_dt),
+            ).fetchall()
+            items = [
+                {
+                    "id": r[0],
+                    "category": r[1],
+                    "severity": r[2],
+                    "message": r[3],
+                    "fingerprint": r[4],
+                    "app": r[5],
+                    "endpoint": r[6],
+                    "http_status": r[7],
+                    "environment": r[8],
+                    "feature": r[9],
+                    "correlation_id": r[10],
+                    "created_at": _iso_utc(r[11]),
+                }
+                for r in rows
+            ]
+            top_errors = [
+                {
+                    "fingerprint": r[0],
+                    "category": r[1],
+                    "severity": r[2],
+                    "app": r[3],
+                    "endpoint": r[4],
+                    "http_status": r[5],
+                    "message": r[6],
+                    "count": int(r[7]),
+                    "last_seen": _iso_utc(r[8]),
+                }
+                for r in top_rows
+            ]
+            return {
+                "items": items,
+                "top_errors": top_errors,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": max(1, (total + page_size - 1) // page_size),
+            }
+        return self._run(op)
+
+    def prune_analytics_data(self, *, event_days: int = 180, error_days: int = 90) -> dict[str, int]:
+        ev_cutoff = datetime.now(timezone.utc) - timedelta(days=max(7, int(event_days)))
+        err_cutoff = datetime.now(timezone.utc) - timedelta(days=max(7, int(error_days)))
+
+        def op(conn):
+            with conn.transaction():
+                ev_deleted = conn.execute("DELETE FROM analytics_events WHERE created_at < %s", (ev_cutoff,)).rowcount
+                err_deleted = conn.execute("DELETE FROM monitoring_errors WHERE created_at < %s", (err_cutoff,)).rowcount
+            return {"events_deleted": int(ev_deleted or 0), "errors_deleted": int(err_deleted or 0)}
         return self._run(op)
 
 

@@ -770,7 +770,7 @@ export default function useWebRTC({
     reconnectDelay.current = 500;
     const ws = wsRef.current;
     wsRef.current = null;
-    ws?.close();
+    ws?.close(1000, "Leaving meeting");
     clearPeers();
     setReconnecting(false);
     setConnected(false);

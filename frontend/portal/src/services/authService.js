@@ -19,6 +19,7 @@ import {
   microsoftProvider,
 } from "../config/firebase";
 import { validateDisplayName } from "../utils/profile";
+import { trackError, trackEvent } from "../utils/analytics";
 
 export { validateDisplayName };
 
@@ -315,9 +316,14 @@ export const signUpWithEmail = async (email, password, firstName, lastName) => {
     }
   } catch (error) {
     logFirebaseAuthError("signUpWithEmail", error);
+    const code = error?.code || "";
+    trackEvent("signup_failed", { feature: "auth", outcome: "failure", errorCode: code || "signup_error", pagePath: "/signup" });
+    if (code && code !== "auth/weak-password" && code !== "auth/invalid-email") {
+      trackError({ category: "auth_failure", message: `Signup failed (${code})`, endpoint: "/signup", feature: "auth" });
+    }
     return {
       success: false,
-      code: error?.code || "",
+      code,
       message: getFirebaseAuthErrorMessage(error, "Failed to create account"),
     };
   }
@@ -325,6 +331,11 @@ export const signUpWithEmail = async (email, password, firstName, lastName) => {
   // Send Firebase's built-in email verification after account creation so any
   // send failure does not leave the newly created account stuck on /signup.
   const verification = await sendVerificationEmailForUser(user);
+  user.getIdToken().then((idToken) => {
+    trackEvent("signup_success", { feature: "auth", outcome: "success", pagePath: "/signup", idToken });
+  }).catch(() => {
+    trackEvent("signup_success", { feature: "auth", outcome: "success", pagePath: "/signup" });
+  });
 
   return {
     success: true,
@@ -396,6 +407,11 @@ export const signInWithEmail = async (email, password) => {
     );
     await userCredential.user.reload().catch(() => {});
     const current = auth.currentUser || userCredential.user;
+    current.getIdToken().then((idToken) => {
+      trackEvent("login_success", { feature: "auth", outcome: "success", pagePath: "/signin", idToken });
+    }).catch(() => {
+      trackEvent("login_success", { feature: "auth", outcome: "success", pagePath: "/signin" });
+    });
     return {
       success: true,
       user: current,
@@ -403,9 +419,14 @@ export const signInWithEmail = async (email, password) => {
     };
   } catch (error) {
     logFirebaseAuthError("signInWithEmail", error);
+    const code = error?.code || "";
+    trackEvent("login_failed", { feature: "auth", outcome: "failure", errorCode: code || "login_error", pagePath: "/signin" });
+    if (code === "auth/too-many-requests" || code === "auth/network-request-failed") {
+      trackError({ category: "auth_failure", message: `Login failed (${code})`, endpoint: "/signin", feature: "auth" });
+    }
     return {
       success: false,
-      code: error?.code || "",
+      code,
       message: getFirebaseAuthErrorMessage(error, "Incorrect email or password."),
     };
   }
@@ -417,12 +438,21 @@ export const signInWithGoogle = async () => {
     const result = await signInWithPopup(auth, googleProvider);
     const user = result.user;
     const isNewUser = result._tokenResponse?.isNewUser || false;
+    user.getIdToken().then((idToken) => {
+      trackEvent(isNewUser ? "signup_success" : "login_success", { feature: "auth_google", outcome: "success", pagePath: "/signin", idToken });
+    }).catch(() => {
+      trackEvent(isNewUser ? "signup_success" : "login_success", { feature: "auth_google", outcome: "success", pagePath: "/signin" });
+    });
 
     return { success: true, user, isNewUser };
   } catch (error) {
+    const code = error?.code || "";
+    if (code !== "auth/popup-closed-by-user" && code !== "auth/cancelled-popup-request") {
+      trackEvent("login_failed", { feature: "auth_google", outcome: "failure", errorCode: code || "google_error", pagePath: "/signin" });
+    }
     return {
       success: false,
-      code: error?.code || "",
+      code,
       message: getFirebaseAuthErrorMessage(error, "Failed to sign in with Google"),
     };
   }
@@ -435,12 +465,21 @@ export const signInWithMicrosoft = async () => {
     const user = result.user;
 
     const isNewUser = result._tokenResponse?.isNewUser || false;
+    user.getIdToken().then((idToken) => {
+      trackEvent(isNewUser ? "signup_success" : "login_success", { feature: "auth_microsoft", outcome: "success", pagePath: "/signin", idToken });
+    }).catch(() => {
+      trackEvent(isNewUser ? "signup_success" : "login_success", { feature: "auth_microsoft", outcome: "success", pagePath: "/signin" });
+    });
 
     return { success: true, user, isNewUser };
   } catch (error) {
+    const code = error?.code || "";
+    if (code !== "auth/popup-closed-by-user" && code !== "auth/cancelled-popup-request") {
+      trackEvent("login_failed", { feature: "auth_microsoft", outcome: "failure", errorCode: code || "microsoft_error", pagePath: "/signin" });
+    }
     return {
       success: false,
-      code: error?.code || "",
+      code,
       message: getFirebaseAuthErrorMessage(error, "Failed to sign in with Microsoft"),
     };
   }

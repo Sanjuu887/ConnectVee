@@ -343,6 +343,7 @@ export default function MeetingLobby() {
           user_name: trimmedName,
           mode: modeToUse,
           invite_token: inviteToken || undefined,
+          rejoin: true,
         }),
       });
       const data = await res.json().catch(() => ({}));
