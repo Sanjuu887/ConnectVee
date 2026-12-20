@@ -36,6 +36,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, os.getcwd())
 import routes.rooms as rooms
+import routes.scheduled as scheduled
 
 TOKENS = {
     "host.tok": {"uid": "uid-host-1", "name": "Host Name", "email": "host@example.com", "email_verified": True},
@@ -49,8 +50,10 @@ def fake_verify(token):
     return TOKENS[token]
 
 rooms.verify_token = fake_verify
+scheduled.verify_token = fake_verify
 app = FastAPI()
 app.include_router(rooms.router)
+app.include_router(scheduled.router)
 uvicorn.run(app, host="127.0.0.1", port=int(os.environ["TEST_PY_PORT"]), log_level="warning")
 `;
 

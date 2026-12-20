@@ -9,22 +9,31 @@ from starlette.concurrency import run_in_threadpool
 from models.db import (
     conn,
     cur,
-    finalize_meeting_attendance,
-    has_locker_password,
-    is_locker_locked,
-    link_saved_meeting_history,
-    set_locker_locked,
-    set_locker_password,
+    hash_locker_password,
     validate_locker_password,
-    verify_locker_password,
+    verify_locker_password_hash,
 )
 from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field
 from services.locker_auth import bearer_token, firebase_app, issue_media_ticket, locker_uid, media_uid, verify_token
+from services.recording_storage import recording_storage
+
+
+def _has_locker_pw(uid: str) -> bool:
+    return platform_store.has_locker_password(uid)
+
+
+def _set_locker_pw(uid: str, password: str) -> None:
+    platform_store.set_locker_password_hash(uid, hash_locker_password(password))
+
+
+def _verify_locker_pw(uid: str, password: str) -> bool:
+    stored = platform_store.get_locker_password_hash(uid)
+    return bool(stored and verify_locker_password_hash(password, stored))
 
 
 def unlocked_locker_uid(uid: str = Depends(locker_uid)) -> str:
-    if is_locker_locked(uid):
+    if platform_store.is_locker_locked(uid):
         raise HTTPException(
             423,
             "Smart Meeting Locker is locked. Unlock with your ConnectVee identity to access private content.",
@@ -33,7 +42,7 @@ def unlocked_locker_uid(uid: str = Depends(locker_uid)) -> str:
 
 
 def unlocked_media_uid(uid: str = Depends(media_uid)) -> str:
-    if is_locker_locked(uid):
+    if platform_store.is_locker_locked(uid):
         raise HTTPException(
             423,
             "Smart Meeting Locker is locked. Unlock with your ConnectVee identity to play recordings.",
@@ -60,12 +69,13 @@ from config import (
     LOCKER_MEDIA_TICKET_TTL_SECONDS,
     UPLOAD_FOLDER,
 )
-from models.platform_store import platform_store
+from models.platform_store import PlatformDatabaseUnavailableError, platform_store
 from routes.admin import bootstrap_admin_from_env, router as admin_router
 from routes.feedback import router as feedback_router
 from routes.inclusive import ASSETS as INCLUSIVE_TRACKER, router as inclusive_router
 from routes.notifications import router as notifications_router
 from routes.rooms import active_rooms, router as rooms_router
+from routes.scheduled import router as scheduled_router
 from services.recording_consent import invalidate_recording, publish_recording_state, require_recording_grant
 
 # ── Groq API (same key as ai-backend) ──
@@ -112,36 +122,44 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
         # 1. Fallback to AI Transcription if live browser transcript is missing
         if not transcript or not transcript.strip():
             print(f"[Summarize] No live transcript. Transcribing video {video_filename} via Groq...")
-            video_path = os.path.join(uploads_dir, video_filename)
-            if not os.path.exists(video_path):
-                print(f"[Summarize] Video file not found: {video_path}")
+            local_info = recording_storage.read_local_path_for_transcription(video_filename)
+            if not local_info:
+                print(f"[Summarize] Video file not found: {video_filename}")
                 return
+            video_path_obj, cleanup_tmp = local_info
+            video_path = str(video_path_obj)
             file_size = os.path.getsize(video_path)
             if file_size > GROQ_MAX_AUDIO_BYTES:
                 print(
                     f"[Summarize] Recording {video_filename} ({file_size} bytes) exceeds "
                     f"GROQ_MAX_AUDIO_BYTES ({GROQ_MAX_AUDIO_BYTES} bytes); skipping Whisper fallback."
                 )
+                if cleanup_tmp:
+                    video_path_obj.unlink(missing_ok=True)
                 return
 
             ext = Path(video_filename).suffix.lower()
             mime = "video/mp4" if ext == ".mp4" else "audio/wav" if ext == ".wav" else "audio/webm"
-            with open(video_path, "rb") as f:
-                files = {"file": (video_filename, f, mime)}
-                data = {
-                    "model": "whisper-large-v3-turbo", 
-                    "response_format": "verbose_json"
-                }
-                headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-                
-                resp = httpx.post(
-                    "https://api.groq.com/openai/v1/audio/transcriptions",
-                    headers=headers,
-                    files=files,
-                    data=data,
-                    timeout=180.0
-                )
-            
+            try:
+                with open(video_path, "rb") as f:
+                    files = {"file": (video_filename, f, mime)}
+                    data = {
+                        "model": "whisper-large-v3-turbo",
+                        "response_format": "verbose_json"
+                    }
+                    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+
+                    resp = httpx.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers=headers,
+                        files=files,
+                        data=data,
+                        timeout=180.0
+                    )
+            finally:
+                if cleanup_tmp:
+                    video_path_obj.unlink(missing_ok=True)
+
             if resp.status_code == 200:
                 resp_json = resp.json()
                 segments = resp_json.get("segments", [])
@@ -153,25 +171,17 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
                     sec = int(start % 60)
                     text = s.get("text", "").strip()
                     lines.append(f"[{h:02d}:{m:02d}:{sec:02d}] Speaker: {text}")
-                
+
                 transcript = "\n".join(lines) if lines else resp_json.get("text", "")
-                
+
                 if transcript.strip():
-                    db = sqlite3.connect(DB_FILE)
-                    db.execute("PRAGMA busy_timeout = 5000")
-                    db.execute("PRAGMA foreign_keys = ON")
-                    db.execute(
-                        "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
-                        (meeting_id, transcript),
-                    )
-                    db.commit()
-                    db.close()
+                    platform_store.add_transcript(meeting_id, transcript)
                     print(f"[Summarize] Transcribed via Groq Whisper ({len(transcript)} chars)")
                 else:
                     print("[Summarize] Whisper returned empty transcript.")
                     return
             else:
-                print(f"[Summarize] Groq Whisper API failed: {resp.text}")
+                print(f"[Summarize] Groq Whisper API failed: {resp.status_code}")
                 return
 
         if not transcript or not transcript.strip():
@@ -201,20 +211,8 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
         # Clean any residual HTML-like tags
         summary = re.sub(r"<[^>]+>", "", summary).strip()
 
-        # Save to DB using a separate connection (thread-safe)
-        db = sqlite3.connect(DB_FILE)
-        db.execute("PRAGMA busy_timeout = 5000")
-        db.execute("PRAGMA foreign_keys = ON")
-        db.execute(
-            "INSERT INTO summaries (meeting_id, content) VALUES (?, ?)",
-            (meeting_id, summary),
-        )
-        db.execute(
-            "UPDATE meeting_history SET has_summary = 1 WHERE saved_meeting_id = ?",
-            (meeting_id,),
-        )
-        db.commit()
-        db.close()
+        # Save via platform_store (PostgreSQL pool-safe / SQLite thread-safe)
+        platform_store.add_summary(meeting_id, summary)
         print(f"[Summarize] Summary saved for meeting {meeting_id} ({len(summary)} chars)")
     except Exception as e:
         print(f"[Summarize] Error for meeting {meeting_id}: {e}")
@@ -292,6 +290,7 @@ app.include_router(inclusive_router)
 app.include_router(feedback_router)
 app.include_router(admin_router)
 app.include_router(notifications_router)
+app.include_router(scheduled_router)
 app.mount("/inclusive/tracker", StaticFiles(directory=INCLUSIVE_TRACKER), name="inclusive-tracker")
 
 
@@ -300,9 +299,7 @@ app.mount("/inclusive/tracker", StaticFiles(directory=INCLUSIVE_TRACKER), name="
 # ========================
 
 def require_owner(meeting_id, uid):
-    if not conn.execute(
-        "SELECT 1 FROM meetings WHERE meeting_id = ? AND owner_uid = ?", (meeting_id, uid)
-    ).fetchone():
+    if not platform_store.is_meeting_owner(meeting_id, uid):
         raise HTTPException(404, "Meeting not found")
 
 
@@ -314,11 +311,7 @@ class MeetingShare(BaseModel):
 @app.get("/meeting/{meeting_id}/shares")
 async def list_shares(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
     require_owner(meeting_id, uid)
-    rows = conn.execute(
-        "SELECT recipient_uid FROM meeting_shares WHERE meeting_id = ? ORDER BY recipient_uid",
-        (meeting_id,),
-    )
-    return {"recipients": [row[0] for row in rows]}
+    return {"recipients": platform_store.list_shares(meeting_id)}
 
 
 @app.post("/meeting/{meeting_id}/shares")
@@ -338,22 +331,14 @@ async def share_meeting(meeting_id: int, share: MeetingShare, uid: str = Depends
     if recipient.disabled or recipient.uid == uid:
         raise HTTPException(422, "Recipient must be another active account")
     require_owner(meeting_id, uid)
-    with conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO meeting_shares (meeting_id, recipient_uid) VALUES (?, ?)",
-            (meeting_id, recipient.uid),
-        )
+    platform_store.add_share(meeting_id, recipient.uid)
     return {"recipient_uid": recipient.uid, "permission": "view"}
 
 
 @app.delete("/meeting/{meeting_id}/shares")
 async def revoke_share(meeting_id: int, share: MeetingShare, uid: str = Depends(unlocked_locker_uid)):
     require_owner(meeting_id, uid)
-    with conn:
-        conn.execute(
-            "DELETE FROM meeting_shares WHERE meeting_id = ? AND recipient_uid = ?",
-            (meeting_id, share.recipient_uid),
-        )
+    platform_store.revoke_share(meeting_id, share.recipient_uid)
     return {"status": "revoked"}
 
 
@@ -364,27 +349,7 @@ def _cookie_options():
 
 
 def _authorized_video_record(uid: str, *, meeting_id: int | None = None, filename: str | None = None):
-    if meeting_id is not None:
-        return conn.execute(
-            """
-            SELECT meeting_id, video_url FROM meetings
-            WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
-                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
-            ))
-            """,
-            (meeting_id, uid, uid),
-        ).fetchone()
-    if filename:
-        return conn.execute(
-            """
-            SELECT meeting_id, video_url FROM meetings
-            WHERE video_url = ? AND (owner_uid = ? OR EXISTS (
-                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
-            ))
-            """,
-            (filename, uid, uid),
-        ).fetchone()
-    return None
+    return platform_store.get_authorized_video_record(uid, meeting_id=meeting_id, filename=filename)
 
 
 @app.post("/locker/media-session")
@@ -412,8 +377,7 @@ async def media_session(request: Request, uid: str = Depends(unlocked_locker_uid
         raise HTTPException(404, "Recording not found")
 
     resolved_meeting_id, video_filename = row[0], os.path.basename(str(row[1]).replace("\\", "/"))
-    filepath = recording_path(video_filename)
-    if not filepath or not os.path.isfile(filepath):
+    if not await run_in_threadpool(recording_storage.exists, video_filename):
         raise HTTPException(404, "Recording not found")
 
     ticket_data = issue_media_ticket(
@@ -436,7 +400,7 @@ async def clear_media_session(request: Request):
         try:
             claims = await run_in_threadpool(verify_token, token)
             if claims.get("uid"):
-                set_locker_locked(claims["uid"], True)
+                platform_store.set_locker_locked(claims["uid"], True)
         except HTTPException:
             pass
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
@@ -474,8 +438,8 @@ class LockerPasswordReset(BaseModel):
 async def get_locker_status(uid: str = Depends(locker_uid)):
     return JSONResponse(
         {
-            "locked": is_locker_locked(uid),
-            "has_password": has_locker_password(uid),
+            "locked": platform_store.is_locker_locked(uid),
+            "has_password": _has_locker_pw(uid),
             "account_uid": uid,
         },
         headers={"Cache-Control": "private, no-store"},
@@ -486,7 +450,7 @@ async def get_locker_status(uid: str = Depends(locker_uid)):
 async def lock_locker(request: Request, uid: str = Depends(locker_uid)):
     body = await _optional_json_body(request)
     password = body.get("password")
-    has_pw = has_locker_password(uid)
+    has_pw = _has_locker_pw(uid)
 
     if password is not None:
         if not isinstance(password, str):
@@ -499,10 +463,10 @@ async def lock_locker(request: Request, uid: str = Depends(locker_uid)):
         err = validate_locker_password(password)
         if err:
             raise HTTPException(422, err)
-        set_locker_password(uid, password)
+        _set_locker_pw(uid, password)
         has_pw = True
 
-    set_locker_locked(uid, True)
+    platform_store.set_locker_locked(uid, True)
     response = JSONResponse(
         {"locked": True, "has_password": has_pw, "account_uid": uid},
         headers={"Cache-Control": "private, no-store"},
@@ -517,15 +481,15 @@ async def lock_locker(request: Request, uid: str = Depends(locker_uid)):
 async def unlock_locker(request: Request, uid: str = Depends(locker_uid)):
     body = await _optional_json_body(request)
     password = body.get("password")
-    has_pw = has_locker_password(uid)
+    has_pw = _has_locker_pw(uid)
 
     if has_pw:
         if not isinstance(password, str) or not password:
             raise HTTPException(400, "Enter your Smart Locker password to unlock.")
-        if not verify_locker_password(uid, password):
+        if not _verify_locker_pw(uid, password):
             raise HTTPException(403, "Incorrect Smart Locker password. Please try again.")
 
-    set_locker_locked(uid, False)
+    platform_store.set_locker_locked(uid, False)
     return JSONResponse(
         {"locked": False, "has_password": has_pw, "account_uid": uid},
         headers={"Cache-Control": "private, no-store"},
@@ -534,7 +498,7 @@ async def unlock_locker(request: Request, uid: str = Depends(locker_uid)):
 
 @app.post("/locker/password")
 async def update_locker_password(payload: LockerPasswordUpdate, uid: str = Depends(locker_uid)):
-    has_pw = has_locker_password(uid)
+    has_pw = _has_locker_pw(uid)
     err = validate_locker_password(payload.new_password)
     if err:
         raise HTTPException(422, err)
@@ -542,16 +506,16 @@ async def update_locker_password(payload: LockerPasswordUpdate, uid: str = Depen
     if has_pw:
         if not payload.current_password:
             raise HTTPException(400, "Enter your current Smart Locker password.")
-        if not verify_locker_password(uid, payload.current_password):
+        if not _verify_locker_pw(uid, payload.current_password):
             raise HTTPException(403, "Current Smart Locker password is incorrect.")
         if payload.new_password == payload.current_password:
             raise HTTPException(422, "New password must be different from your current password.")
 
-    set_locker_password(uid, payload.new_password)
+    _set_locker_pw(uid, payload.new_password)
     return JSONResponse(
         {
             "has_password": True,
-            "locked": is_locker_locked(uid),
+            "locked": platform_store.is_locker_locked(uid),
             "message": "Smart Locker password updated." if has_pw else "Smart Locker password set.",
         },
         headers={"Cache-Control": "private, no-store"},
@@ -584,11 +548,11 @@ async def reset_locker_password(payload: LockerPasswordReset, request: Request):
     if err:
         raise HTTPException(422, err)
 
-    set_locker_password(uid, payload.new_password)
+    _set_locker_pw(uid, payload.new_password)
     return JSONResponse(
         {
             "has_password": True,
-            "locked": is_locker_locked(uid),
+            "locked": platform_store.is_locker_locked(uid),
             "message": "Smart Locker password reset. Your existing recordings and transcripts are preserved.",
         },
         headers={"Cache-Control": "private, no-store"},
@@ -609,46 +573,49 @@ async def save_meeting(
     if not room or room.get("host_uid") != uid:
         raise HTTPException(403, "Only the authenticated meeting host may save")
     require_recording_grant(room, recording_grant, ready_to_save=True)
-    _, filepath = await run_in_threadpool(save_uploaded_file, file)
+    video_filename, filepath = await run_in_threadpool(recording_storage.save_upload, file)
+    is_remote_object = recording_storage.backend == "s3"
     try:
         if active_rooms.get(room_id) is not room or room.get("host_uid") != uid:
             raise HTTPException(403, "Meeting ownership changed")
         require_recording_grant(room, recording_grant, ready_to_save=True)
     except HTTPException:
-        os.remove(filepath)
+        Path(filepath).unlink(missing_ok=True)
+        if is_remote_object:
+            try:
+                await run_in_threadpool(recording_storage.delete, video_filename)
+            except Exception:
+                pass
         raise
     try:
-        # Store just the filename so the /video/<filename> endpoint can serve it
-        video_filename = os.path.basename(filepath)
-
-        cursor = conn.execute(
-            """INSERT INTO meetings (meeting_name, video_url, owner_uid, created_at, date_time)
-               VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
-            (meeting_name, video_filename, uid),
+        meeting_id = await run_in_threadpool(
+            platform_store.create_meeting,
+            meeting_name=meeting_name,
+            video_url=video_filename,
+            owner_uid=uid,
+            client_transcript=client_transcript,
         )
-        meeting_id = cursor.lastrowid
-
-        # Persist the client-side transcript if provided
-        if client_transcript:
-            conn.execute(
-                "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
-                (meeting_id, client_transcript),
-            )
-
-        conn.commit()
         if room_id:
-            link_saved_meeting_history(
-                room_id=room_id,
-                user_uid=uid,
-                saved_meeting_id=meeting_id,
-                has_summary=False,
-                meeting_name=meeting_name,
+            await run_in_threadpool(
+                platform_store.link_saved_meeting_history,
+                room_id,
+                uid,
+                meeting_id,
+                False,
+                meeting_name,
             )
     except Exception as e:
-        print(f"[save-meeting] Error: {type(e).__name__}: {e}")
-        conn.rollback()
+        print(f"[save-meeting] Error: {type(e).__name__}")
         Path(filepath).unlink(missing_ok=True)
+        if is_remote_object:
+            try:
+                await run_in_threadpool(recording_storage.delete, video_filename)
+            except Exception:
+                pass
         return JSONResponse(status_code=500, content={"detail": "Could not save the recording."})
+    finally:
+        if is_remote_object:
+            Path(filepath).unlink(missing_ok=True)
 
     invalidate_recording(room)
     try:
@@ -666,27 +633,10 @@ async def save_meeting(
 @app.get("/meetings")
 async def list_meetings(uid: str = Depends(unlocked_locker_uid)):
     """Return all saved meetings for the Meeting Locker page."""
-    cur.execute(
-        """SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?,
-                  EXISTS(SELECT 1 FROM transcripts t WHERE t.meeting_id = meetings.meeting_id),
-                  EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = meetings.meeting_id)
-           FROM meetings WHERE owner_uid = ? OR meeting_id IN
-           (SELECT meeting_id FROM meeting_shares WHERE recipient_uid = ?)
-           ORDER BY COALESCE(created_at, date_time) DESC""", (uid, uid, uid)
-    )
-    rows = cur.fetchall()
-    meetings = [
-        {
-            "meeting_id": r[0],
-            "meeting_name": r[1],
-            "video_url": r[2],
-            "created_at": r[3],
-            "is_owner": bool(r[4]),
-            "has_transcript": bool(r[5]),
-            "has_summary": bool(r[6]),
-        }
-        for r in rows
-    ]
+    try:
+        meetings = await run_in_threadpool(platform_store.list_meetings_for_user, uid)
+    except PlatformDatabaseUnavailableError:
+        return JSONResponse(status_code=503, content={"detail": "Database temporarily unavailable."})
     return JSONResponse(
         {"meetings": meetings, "account_uid": uid},
         headers={"Cache-Control": "private, no-store"},
@@ -696,40 +646,10 @@ async def list_meetings(uid: str = Depends(unlocked_locker_uid)):
 @app.get("/meeting-history")
 async def list_meeting_history(uid: str = Depends(unlocked_locker_uid)):
     """Return real attended meeting history for the authenticated user (distinct from saved recordings)."""
-    rows = conn.execute(
-        """
-        SELECT h.history_id, h.room_id, h.meeting_name, h.host_name, h.participant_count,
-               h.attendance_status, h.started_at, h.ended_at, h.duration_seconds,
-               h.saved_meeting_id,
-               CASE WHEN m.meeting_id IS NOT NULL AND COALESCE(m.video_url, '') != '' THEN 1 ELSE 0 END AS has_rec,
-               CASE WHEN h.has_summary = 1 OR (m.meeting_id IS NOT NULL AND EXISTS(
-                   SELECT 1 FROM summaries s WHERE s.meeting_id = m.meeting_id
-               )) THEN 1 ELSE 0 END AS has_sum
-        FROM meeting_history h
-        LEFT JOIN meetings m ON m.meeting_id = h.saved_meeting_id
-        WHERE h.user_uid = ?
-        ORDER BY h.started_at DESC
-        LIMIT 50
-        """,
-        (uid,),
-    ).fetchall()
-    history = [
-        {
-            "history_id": r[0],
-            "room_id": r[1],
-            "meeting_name": r[2],
-            "host_name": r[3],
-            "participant_count": r[4] or 1,
-            "attendance_status": r[5] or "attended",
-            "started_at": r[6],
-            "ended_at": r[7],
-            "duration_seconds": r[8] or 0,
-            "saved_meeting_id": r[9] if r[10] else None,
-            "has_recording": bool(r[10]),
-            "has_summary": bool(r[11]),
-        }
-        for r in rows
-    ]
+    try:
+        history = await run_in_threadpool(platform_store.list_meeting_history, uid, 50)
+    except PlatformDatabaseUnavailableError:
+        return JSONResponse(status_code=503, content={"detail": "Database temporarily unavailable."})
     return JSONResponse(
         {"history": history, "account_uid": uid},
         headers={"Cache-Control": "private, no-store"},
@@ -739,16 +659,13 @@ async def list_meeting_history(uid: str = Depends(unlocked_locker_uid)):
 @app.delete("/delete-meeting/{meeting_id}")
 async def delete_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
     """Delete a meeting and its associated files from the locker."""
-    cur.execute("SELECT video_url FROM meetings WHERE meeting_id = ? AND owner_uid = ?", (meeting_id, uid))
-    row = cur.fetchone()
-    if not row:
+    found, video_filename = await run_in_threadpool(platform_store.get_meeting_video_for_owner, meeting_id, uid)
+    if not found:
         return Response(status_code=404, content="Meeting not found")
 
-    # Remove underlying video file
-    video_path = recording_path(row[0])
-    if video_path:
+    if video_filename:
         try:
-            os.remove(video_path)
+            await run_in_threadpool(recording_storage.delete, video_filename)
         except FileNotFoundError:
             pass
         except PermissionError:
@@ -756,57 +673,20 @@ async def delete_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid
                 status_code=409,
                 content={"detail": "The recording is in use. Try deleting it again shortly."},
             )
-        except OSError as error:
-            print(f"[delete-meeting] Could not remove file: {error}")
+        except Exception as error:
+            print(f"[delete-meeting] Could not remove file: {type(error).__name__}")
             return JSONResponse(status_code=500, content={"detail": "Could not remove the recording."})
 
-    # Cascade deletes transcripts, summaries, notes via FK ON DELETE CASCADE
-    cur.execute("DELETE FROM meetings WHERE meeting_id = ?", (meeting_id,))
-    conn.commit()
+    await run_in_threadpool(platform_store.delete_meeting_record, meeting_id, uid)
     return {"status": "deleted", "meeting_id": meeting_id}
 
 
 @app.get("/meeting/{meeting_id}")
 async def get_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
     """Return full details of a single meeting (video, transcript, summary)."""
-    cur.execute(
-        """SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?
-           FROM meetings WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
-               SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
-           ))""", (uid, meeting_id, uid, uid),
-    )
-    row = cur.fetchone()
-    if not row:
+    result = await run_in_threadpool(platform_store.get_meeting_for_user, meeting_id, uid)
+    if not result:
         return Response(status_code=404, content="Meeting not found")
-
-    result = {
-        "meeting_id": row[0],
-        "meeting_name": row[1],
-        "video_url": row[2],
-        "created_at": row[3],
-        "is_owner": bool(row[4]),
-        "transcript": None,
-        "summary": None,
-    }
-
-    # Fetch transcript
-    cur.execute(
-        "SELECT content FROM transcripts WHERE meeting_id = ? ORDER BY transcript_id DESC LIMIT 1",
-        (meeting_id,),
-    )
-    t_row = cur.fetchone()
-    if t_row:
-        result["transcript"] = t_row[0]
-
-    # Fetch summary
-    cur.execute(
-        "SELECT content FROM summaries WHERE meeting_id = ? ORDER BY summary_id DESC LIMIT 1",
-        (meeting_id,),
-    )
-    s_row = cur.fetchone()
-    if s_row:
-        result["summary"] = s_row[0]
-
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
@@ -814,12 +694,10 @@ async def get_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
 async def summarize_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_uid)):
     """Manually (re)generate AI summary for a meeting."""
     require_owner(meeting_id, uid)
-    cur.execute("SELECT content FROM transcripts WHERE meeting_id = ? ORDER BY transcript_id DESC LIMIT 1", (meeting_id,))
-    row = cur.fetchone()
-    if not row or not row[0] or not row[0].strip():
+    transcript = await run_in_threadpool(platform_store.get_latest_transcript, meeting_id)
+    if not transcript or not transcript.strip():
         return JSONResponse(status_code=400, content={"error": "Summary cannot be generated because no usable transcript is available."})
 
-    transcript = row[0]
     try:
         messages = [
             {
@@ -840,15 +718,10 @@ async def summarize_meeting(meeting_id: int, uid: str = Depends(unlocked_locker_
             {"role": "user", "content": f"Here is the transcript:\n---\n{transcript[:5000]}\n---"},
         ]
         summary = await run_in_threadpool(_call_groq, messages)
-        if not conn.execute("SELECT 1 FROM meetings WHERE meeting_id = ?", (meeting_id,)).fetchone():
+        if not await run_in_threadpool(platform_store.meeting_exists, meeting_id):
             return JSONResponse(status_code=404, content={"error": "Meeting not found"})
         summary = re.sub(r"<[^>]+>", "", summary).strip()
-
-        # Upsert summary
-        cur.execute("DELETE FROM summaries WHERE meeting_id = ?", (meeting_id,))
-        cur.execute("INSERT INTO summaries (meeting_id, content) VALUES (?, ?)", (meeting_id, summary))
-        conn.execute("UPDATE meeting_history SET has_summary = 1 WHERE saved_meeting_id = ?", (meeting_id,))
-        conn.commit()
+        await run_in_threadpool(platform_store.upsert_summary, meeting_id, summary)
         return {"status": "ok", "summary": summary}
     except Exception as e:
         print(f"[summarize] Error: {type(e).__name__}")
@@ -916,16 +789,27 @@ async def translate_text(request: Request, uid: str = Depends(locker_uid)):
 @app.get("/health")
 async def health_check():
     try:
-        conn.execute("SELECT 1").fetchone()
+        platform_ok = await run_in_threadpool(platform_store.ping)
     except Exception:
-        return JSONResponse(status_code=503, content={"status": "unhealthy", "legacy_db": "error"})
-    platform_ok = platform_store.ping()
+        platform_ok = False
+    rec_info = recording_storage.storage_info()
     if not platform_ok:
         return JSONResponse(
             status_code=503,
-            content={"status": "unhealthy", "platform_db": platform_store.engine},
+            content={
+                "status": "unhealthy",
+                "platform_db": platform_store.engine,
+                "recordings_storage": rec_info["backend"],
+            },
         )
-    return {"status": "healthy", "platform_db": platform_store.engine}
+    return {
+        "status": "healthy",
+        "platform_db": platform_store.engine,
+        "recordings_storage": rec_info["backend"],
+        "recordings_persistent": rec_info["persistent"],
+        "active_rooms_mode": "in-memory-single-worker",
+        "active_rooms": len(active_rooms),
+    }
 
 
 # ========================
@@ -934,6 +818,7 @@ async def health_check():
 
 uploads_dir = UPLOAD_FOLDER
 os.makedirs(uploads_dir, exist_ok=True)
+
 
 def recording_path(filename):
     if not filename or filename in (".", "..") or "/" in filename or "\\" in filename or ":" in filename:
@@ -944,19 +829,15 @@ def recording_path(filename):
 
 
 @app.api_route("/video/{filename}", methods=["GET", "HEAD"])
-async def stream_video(filename: str, uid: str = Depends(unlocked_media_uid)):
-    filepath = recording_path(filename)
-    if not filepath:
+async def stream_video(filename: str, request: Request, uid: str = Depends(unlocked_media_uid)):
+    if not await run_in_threadpool(platform_store.is_video_authorized, filename, uid):
         return Response(status_code=404)
-    allowed = conn.execute("""
-        SELECT 1 FROM meetings WHERE video_url = ? AND (owner_uid = ? OR EXISTS (
-            SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
-        ))
-    """, (filename, uid, uid)).fetchone()
-    if not allowed or not os.path.isfile(filepath):
-        return Response(status_code=404)
-    media_type = "video/mp4" if filename.lower().endswith(".mp4") else "video/webm"
-    return FileResponse(filepath, media_type=media_type, headers={"Cache-Control": "private, no-store"})
+    return await run_in_threadpool(
+        recording_storage.stream_response,
+        filename,
+        method=request.method,
+        range_header=request.headers.get("range", ""),
+    )
 
 
 

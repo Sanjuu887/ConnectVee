@@ -44,7 +44,9 @@ test("computeIntroSoundSchedule synchronizes subtle cues across the extended spl
   assert.equal(schedule.cues[2].kind, "resolve");
   for (const cue of schedule.cues) {
     assert.ok(cue.peakGain >= 0.1 && cue.peakGain <= 0.18, "intro cues must remain clearly audible yet subtle");
+    assert.ok(cue.shimmerGain > 0 && cue.shimmerGain <= 0.06, "shimmer layer must stay subtle and smooth");
   }
   const lastEndMs = (schedule.cues[2].startOffsetSec + schedule.cues[2].durationSec) * 1000;
   assert.ok(lastEndMs <= schedule.totalCloseMs, "AudioContext stays open through the resolve cue");
+  assert.ok(lastEndMs > DEFAULT_SPLASH_HOLD_MS, "resolve tail carries softly across exit cross-fade");
 });

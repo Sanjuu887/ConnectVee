@@ -481,26 +481,61 @@ function splitTextForTTS(text, maxLen) {
   return chunks.length ? chunks : [text];
 }
 
-// ── Scheduled Meetings Store ─────────────────────────────────────────────────
+// ── Scheduled Meetings Persistence Helper (FastAPI platform_store) ───────────
 const SCHEDULE_STORE_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "scheduled_meetings.json");
-const scheduledMeetings = (() => {
-  try {
-    if (fs.existsSync(SCHEDULE_STORE_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(SCHEDULE_STORE_PATH, "utf8"));
-      if (Array.isArray(raw)) return raw;
-    }
-  } catch (err) {
-    console.warn("Could not load scheduled_meetings.json:", err.message);
-  }
-  return [];
-})();
+const backendBaseUrl = () => (process.env.CONNECTVEE_MEETING_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
-function saveScheduledMeetings() {
-  try {
-    fs.writeFileSync(SCHEDULE_STORE_PATH, JSON.stringify(scheduledMeetings, null, 2), "utf8");
-  } catch (err) {
-    console.warn("Could not persist scheduled_meetings.json:", err.message);
+async function loadScheduledMeetingsForAuth(authorization) {
+  const resp = await fetch(`${backendBaseUrl()}/scheduled-meetings`, {
+    headers: { Authorization: authorization },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    const err = new Error(body.detail || `Schedule store unavailable (${resp.status})`);
+    err.status = resp.status;
+    throw err;
   }
+  const data = await resp.json();
+  return Array.isArray(data.meetings) ? data.meetings : [];
+}
+
+async function persistScheduledMeeting(authorization, meeting) {
+  const resp = await fetch(`${backendBaseUrl()}/scheduled-meetings`, {
+    method: "POST",
+    headers: { Authorization: authorization, "Content-Type": "application/json" },
+    body: JSON.stringify(meeting),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    const err = new Error(body.detail || `Could not save schedule (${resp.status})`);
+    err.status = resp.status;
+    throw err;
+  }
+  const data = await resp.json();
+  return data.meeting || meeting;
+}
+
+async function deletePersistedScheduledMeeting(authorization, meetingId) {
+  const resp = await fetch(`${backendBaseUrl()}/scheduled-meetings/${encodeURIComponent(meetingId)}`, {
+    method: "DELETE",
+    headers: { Authorization: authorization },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!resp.ok && resp.status !== 404) {
+    const body = await resp.json().catch(() => ({}));
+    const err = new Error(body.detail || `Could not delete schedule (${resp.status})`);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.ok;
+}
+
+// Keep legacy local cache strictly empty at startup; durable store is FastAPI platform_store (PostgreSQL in prod).
+const scheduledMeetings = [];
+function saveScheduledMeetings() {
+  // No-op: authoritative persistence moved to FastAPI /scheduled-meetings (PostgreSQL in prod / SQLite in dev).
 }
 
 // ── Email configuration ──────────────────────────────────────────────────────
@@ -878,8 +913,7 @@ app.post("/api/schedule", async (req, res) => {
       tokenMap,
     });
     meeting.emailResults = emailResults;
-    scheduledMeetings.push(meeting);
-    saveScheduledMeetings();
+    await persistScheduledMeeting(authorization, meeting);
 
     const { inviteTokensByEmail: _hiddenTokens, ownerUid: _hiddenUid, ...publicMeeting } = meeting;
     return res.json({
@@ -893,8 +927,10 @@ app.post("/api/schedule", async (req, res) => {
       previewUrls,
     });
   } catch (err) {
-    console.error("Schedule error:", err);
-    return res.status(500).json({ error: "Failed to schedule meeting." });
+    console.error("Schedule error:", err?.message || err);
+    return res.status(err?.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+      error: err?.message || "Failed to schedule meeting.",
+    });
   }
 });
 
@@ -902,7 +938,13 @@ app.post("/api/schedule", async (req, res) => {
 app.post("/api/schedule/:id/retry-invites", async (req, res) => {
   const identity = await scheduleIdentity(req, res);
   if (!identity) return;
-  const meeting = scheduledMeetings.find((m) => m.id === req.params.id && m.ownerUid === identity.uid);
+  let userMeetings;
+  try {
+    userMeetings = await loadScheduledMeetingsForAuth(req.get("authorization"));
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Schedule storage unavailable." });
+  }
+  const meeting = userMeetings.find((m) => m.id === req.params.id && m.ownerUid === identity.uid);
   if (!meeting) return res.status(404).json({ error: "Scheduled meeting not found." });
 
   const requestedEmails = Array.isArray(req.body?.emails) ? req.body.emails : null;
@@ -926,7 +968,11 @@ app.post("/api/schedule/:id/retry-invites", async (req, res) => {
   const merged = new Map((meeting.emailResults || []).map((item) => [item.email, item]));
   for (const item of emailResults) merged.set(item.email, item);
   meeting.emailResults = Array.from(merged.values());
-  saveScheduledMeetings();
+  try {
+    await persistScheduledMeeting(req.get("authorization"), meeting);
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Could not update schedule." });
+  }
   return res.json({ emailResults: meeting.emailResults, emailMode: providerMode, previewUrls });
 });
 
@@ -934,7 +980,13 @@ app.post("/api/schedule/:id/retry-invites", async (req, res) => {
 app.patch("/api/schedule/:id", async (req, res) => {
   const identity = await scheduleIdentity(req, res);
   if (!identity) return;
-  const meeting = scheduledMeetings.find((m) => m.id === req.params.id && m.ownerUid === identity.uid);
+  let userMeetings;
+  try {
+    userMeetings = await loadScheduledMeetingsForAuth(req.get("authorization"));
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Schedule storage unavailable." });
+  }
+  const meeting = userMeetings.find((m) => m.id === req.params.id && m.ownerUid === identity.uid);
   if (!meeting) return res.status(404).json({ error: "Scheduled meeting not found." });
 
   const nextTitle = typeof req.body?.title === "string" && req.body.title.trim() ? req.body.title.trim() : meeting.title;
@@ -996,7 +1048,11 @@ app.patch("/api/schedule/:id", async (req, res) => {
     tokenMap: meeting.inviteTokensByEmail,
   });
   meeting.emailResults = emailResults;
-  saveScheduledMeetings();
+  try {
+    await persistScheduledMeeting(req.get("authorization"), meeting);
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Could not update schedule." });
+  }
   const { inviteTokensByEmail: _hiddenTokens, ownerUid: _hiddenUid, ...publicMeeting } = meeting;
   return res.json({ success: true, meeting: publicMeeting, emailResults, previewUrls, emailMode: providerMode });
 });
@@ -1036,27 +1092,36 @@ async function scheduleIdentity(req, res) {
 app.get("/api/schedule", async (req, res) => {
   const identity = await scheduleIdentity(req, res);
   if (!identity) return;
-  const meetings = scheduledMeetings.filter(m =>
-    m.ownerUid === identity.uid || (identity.email && m.participants.includes(identity.email.toLowerCase()))
-  ).map(({ ownerUid, inviteTokensByEmail, ...meeting }) => meeting);
-  meetings.sort((a, b) => new Date(a.dateTime) - new Date(b.dateTime));
-  res.json({ meetings, emailMode: emailService.getState().emailMode });
+  try {
+    const rawMeetings = await loadScheduledMeetingsForAuth(req.get("authorization"));
+    const meetings = rawMeetings
+      .filter((m) => m.ownerUid === identity.uid || (identity.email && m.participants.includes(identity.email.toLowerCase())))
+      .map(({ ownerUid, inviteTokensByEmail, ...meeting }) => meeting);
+    meetings.sort((a, b) => new Date(a.dateTime) - new Date(b.dateTime));
+    return res.json({ meetings, emailMode: emailService.getState().emailMode });
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Schedule storage unavailable." });
+  }
 });
 
 app.delete("/api/schedule/:id", async (req, res) => {
   const identity = await scheduleIdentity(req, res);
   if (!identity) return;
-  const idx = scheduledMeetings.findIndex(m => m.id === req.params.id && m.ownerUid === identity.uid);
-  if (idx === -1) return res.status(404).json({ error: "Meeting not found" });
+  let userMeetings;
   try {
-    const cancelledMeeting = scheduledMeetings[idx];
+    userMeetings = await loadScheduledMeetingsForAuth(req.get("authorization"));
+  } catch (err) {
+    return res.status(err?.status || 503).json({ error: err?.message || "Schedule storage unavailable." });
+  }
+  const cancelledMeeting = userMeetings.find((m) => m.id === req.params.id && m.ownerUid === identity.uid);
+  if (!cancelledMeeting) return res.status(404).json({ error: "Meeting not found" });
+  try {
     const room = cancelledMeeting.roomId;
-    const closed = await fetch((process.env.CONNECTVEE_MEETING_BACKEND_URL || "http://127.0.0.1:8000") + "/room/" + encodeURIComponent(room), {
+    const closed = await fetch(`${backendBaseUrl()}/room/` + encodeURIComponent(room), {
       method: "DELETE", headers: { Authorization: req.get("authorization") }, signal: AbortSignal.timeout(5000),
     });
     if (!closed.ok && closed.status !== 404) return res.status(closed.status).json({ error: "Could not cancel meeting." });
-    scheduledMeetings.splice(idx, 1);
-    saveScheduledMeetings();
+    await deletePersistedScheduledMeeting(req.get("authorization"), cancelledMeeting.id);
 
     let cancellationResults = [];
     if (cancelledMeeting.participants?.length > 0 && new Date(cancelledMeeting.dateTime).getTime() > Date.now() - 3600000) {

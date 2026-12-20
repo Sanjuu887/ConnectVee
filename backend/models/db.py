@@ -194,6 +194,30 @@ with conn:
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_notification_reads_uid ON notification_reads(user_uid, read_at DESC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS scheduled_meetings (
+            id TEXT PRIMARY KEY,
+            room_id TEXT NOT NULL UNIQUE,
+            owner_uid TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            date_time TEXT NOT NULL,
+            duration_minutes INTEGER DEFAULT 60,
+            time_zone TEXT DEFAULT 'UTC',
+            participants_json TEXT NOT NULL DEFAULT '[]',
+            organizer_json TEXT NOT NULL DEFAULT '{}',
+            invite_token TEXT,
+            invite_tokens_json TEXT NOT NULL DEFAULT '{}',
+            meeting_url TEXT,
+            join_url TEXT,
+            host_url TEXT,
+            login_base TEXT,
+            email_results_json TEXT NOT NULL DEFAULT '[]',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_owner ON scheduled_meetings(owner_uid, date_time ASC)")
 
 
 LOCKER_PASSWORD_MIN_LEN = 6

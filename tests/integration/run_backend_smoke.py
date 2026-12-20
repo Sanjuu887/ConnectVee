@@ -989,7 +989,56 @@ def check_admin_feedback_and_notifications():
     except RuntimeError as exc:
         assert "PostgreSQL" in str(exc)
 
-    print("PASS persistent feedback, admin scrypt auth/RBAC/CRUD/pagination/rate-limit, notification read persistence, and Postgres fail-fast/SSL policy")
+    # 10. Verify scheduled_meetings CRUD, Locker password preservation, and SigV4 signing
+    from models.platform_store import platform_store
+    from services.recording_storage import _sigv4_headers
+    with patch("routes.scheduled.verify_token", side_effect=test_verify):
+        assert client.get("/scheduled-meetings").status_code == 401
+        sched_payload = {
+            "id": "mtg-test-1",
+            "roomId": "room-test-1",
+            "title": "Durable Sync",
+            "dateTime": "2026-12-25T10:00:00Z",
+            "durationMinutes": 30,
+            "timeZone": "Asia/Kolkata",
+            "participants": ["other@example.com"],
+        }
+        assert client.post("/scheduled-meetings", headers={"Authorization": "Bearer fixture.host.valid"}, json=sched_payload).status_code == 200
+        host_list = client.get("/scheduled-meetings", headers={"Authorization": "Bearer fixture.host.valid"}).json()["meetings"]
+        assert len(host_list) == 1 and host_list[0]["id"] == "mtg-test-1"
+        # Another user cannot overwrite or delete the host's scheduled meeting
+        assert client.post("/scheduled-meetings", headers={"Authorization": "Bearer fixture.other.valid"}, json=sched_payload).status_code == 403
+        assert client.delete("/scheduled-meetings/mtg-test-1", headers={"Authorization": "Bearer fixture.other.valid"}).status_code == 404
+        assert client.delete("/scheduled-meetings/mtg-test-1", headers={"Authorization": "Bearer fixture.host.valid"}).status_code == 200
+
+    # Verify /health exposes accurate durability metadata without secrets
+    health = client.get("/health").json()
+    assert health["status"] == "healthy"
+    assert health["platform_db"] == "sqlite"
+    assert health["recordings_storage"] == "local"
+    assert health["active_rooms_mode"] == "in-memory-single-worker"
+
+    # Verify SigV4 header construction for S3/R2 object storage adapter
+    signed_url, signed_hdrs = _sigv4_headers(
+        method="GET",
+        endpoint_url="https://example.r2.cloudflarestorage.com",
+        bucket="connectvee-test",
+        key="recordings/sample.webm",
+        region="auto",
+        access_key="AKIAFAKEKEY",
+        secret_key="FAKESECRET",
+        payload_hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        extra_headers={"range": "bytes=0-15"},
+    )
+    assert signed_url == "https://example.r2.cloudflarestorage.com/connectvee-test/recordings/sample.webm"
+    assert signed_hdrs["Authorization"].startswith("AWS4-HMAC-SHA256 ")
+    assert "range" in signed_hdrs["Authorization"]
+
+    # Ensure Postgres schema info reports durable state honestly
+    sinfo = platform_store.storage_info()
+    assert sinfo["active_rooms_mode"] == "in-memory-single-worker"
+
+    print("PASS persistent feedback, admin auth/RBAC/CRUD/rate-limit, notification reads, scheduled meetings, /health metadata, SigV4 R2 adapter, and Postgres fail-fast/SSL policy")
 
 
 if __name__ == "__main__":

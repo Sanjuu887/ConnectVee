@@ -398,11 +398,20 @@ export default function AdminDashboard({ admin }) {
         {stats?.storage?.engine === "postgresql" && (
           <div
             role="status"
-            className={`rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 flex items-center gap-2 text-xs ${isLight ? "text-emerald-800" : "text-emerald-300"}`}
+            className={`rounded-2xl border px-4 py-2.5 flex items-start gap-2 text-xs ${
+              stats.storage.recordings_persistent
+                ? `border-emerald-500/25 bg-emerald-500/10 ${isLight ? "text-emerald-800" : "text-emerald-300"}`
+                : `border-sky-500/25 bg-sky-500/10 ${isLight ? "text-sky-900" : "text-sky-300"}`
+            }`}
           >
-            <LuCircleCheck className="w-4 h-4 shrink-0" />
+            <LuCircleCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              <strong>PostgreSQL durable storage active</strong> — feedback, admin accounts, sessions, and notification reads survive restarts and redeploys.
+              <strong>PostgreSQL durable storage active</strong> — feedback, admin accounts, sessions, notification reads,
+              scheduled meetings, meeting history, transcripts, summaries, shares, and Locker states survive restarts.
+              {stats.storage.recordings_persistent
+                ? " Recording videos are durable in object storage."
+                : " Video blobs still use local uploads/ until R2/S3 env vars are set."}
+              {" "}Live rooms run in single-worker memory mode.
             </span>
           </div>
         )}

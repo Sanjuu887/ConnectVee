@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import time
@@ -28,7 +29,7 @@ from config import (
 VALID_STATUSES = ("new", "pending", "in_progress", "resolved")
 VALID_CATEGORIES = ("general", "bug", "feature", "account", "security", "other")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_MIGRATION_VERSION = 1
+_MIGRATION_VERSION = 2
 
 
 class PlatformDatabaseUnavailableError(RuntimeError):
@@ -146,11 +147,17 @@ class SQLitePlatformStore:
         custom_data_dir = bool(os.getenv("BACKEND_DATA_DIR", "").strip()) or (
             BACKEND_DATA_DIR != BACKEND_DIR
         )
+        from services.recording_storage import recording_storage
+
+        rec_info = recording_storage.storage_info()
         return {
             "engine": "sqlite",
             "persistent": custom_data_dir or not IS_PRODUCTION,
             "is_production": IS_PRODUCTION,
             "persistent_disk_configured": custom_data_dir,
+            "recordings_backend": rec_info["backend"],
+            "recordings_persistent": rec_info["persistent"],
+            "active_rooms_mode": "in-memory-single-worker",
             "note": (
                 "Persistent disk path configured via BACKEND_DATA_DIR."
                 if custom_data_dir
@@ -498,6 +505,473 @@ class SQLitePlatformStore:
                 )
         return self.list_notification_reads(user_uid, limit=500)
 
+    # ── Locker State ──
+    def has_locker_password(self, uid: str) -> bool:
+        if not uid:
+            return False
+        row = self._db().execute("SELECT password_hash FROM locker_states WHERE uid = ?", (uid,)).fetchone()
+        return bool(row and row[0])
+
+    def set_locker_password_hash(self, uid: str, pw_hash: str) -> None:
+        if not uid:
+            return
+        db = self._db()
+        with db:
+            db.execute(
+                """
+                INSERT INTO locker_states (uid, locked, password_hash, updated_at)
+                VALUES (?, 0, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(uid) DO UPDATE SET password_hash = excluded.password_hash, updated_at = CURRENT_TIMESTAMP
+                """,
+                (uid, pw_hash),
+            )
+
+    def get_locker_password_hash(self, uid: str) -> Optional[str]:
+        if not uid:
+            return None
+        row = self._db().execute("SELECT password_hash FROM locker_states WHERE uid = ?", (uid,)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def is_locker_locked(self, uid: str) -> bool:
+        if not uid:
+            return False
+        row = self._db().execute("SELECT locked FROM locker_states WHERE uid = ?", (uid,)).fetchone()
+        return bool(row and row[0])
+
+    def set_locker_locked(self, uid: str, locked: bool) -> None:
+        if not uid:
+            return
+        db = self._db()
+        with db:
+            db.execute(
+                """
+                INSERT INTO locker_states (uid, locked, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(uid) DO UPDATE SET locked = excluded.locked, updated_at = CURRENT_TIMESTAMP
+                """,
+                (uid, 1 if locked else 0),
+            )
+
+    # ── Meetings, Transcripts, Summaries & Shares ──
+    def create_meeting(self, *, meeting_name: str, video_url: str, owner_uid: str, client_transcript: Optional[str] = None) -> int:
+        db = self._db()
+        with db:
+            cursor = db.execute(
+                """
+                INSERT INTO meetings (meeting_name, video_url, owner_uid, created_at, date_time)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """,
+                (meeting_name, video_url, owner_uid),
+            )
+            meeting_id = int(cursor.lastrowid)
+            if client_transcript:
+                db.execute(
+                    "INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)",
+                    (meeting_id, client_transcript),
+                )
+            return meeting_id
+
+    def is_meeting_owner(self, meeting_id: int, uid: str) -> bool:
+        return bool(
+            self._db().execute(
+                "SELECT 1 FROM meetings WHERE meeting_id = ? AND owner_uid = ?",
+                (meeting_id, uid),
+            ).fetchone()
+        )
+
+    def meeting_exists(self, meeting_id: int) -> bool:
+        return bool(self._db().execute("SELECT 1 FROM meetings WHERE meeting_id = ?", (meeting_id,)).fetchone())
+
+    def list_meetings_for_user(self, uid: str) -> list[dict[str, Any]]:
+        rows = self._db().execute(
+            """
+            SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?,
+                   EXISTS(SELECT 1 FROM transcripts t WHERE t.meeting_id = meetings.meeting_id),
+                   EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = meetings.meeting_id)
+            FROM meetings WHERE owner_uid = ? OR meeting_id IN
+            (SELECT meeting_id FROM meeting_shares WHERE recipient_uid = ?)
+            ORDER BY COALESCE(created_at, date_time) DESC
+            """,
+            (uid, uid, uid),
+        ).fetchall()
+        return [
+            {
+                "meeting_id": r[0],
+                "meeting_name": r[1],
+                "video_url": r[2],
+                "created_at": _iso_utc(r[3]),
+                "is_owner": bool(r[4]),
+                "has_transcript": bool(r[5]),
+                "has_summary": bool(r[6]),
+            }
+            for r in rows
+        ]
+
+    def get_meeting_for_user(self, meeting_id: int, uid: str) -> Optional[dict[str, Any]]:
+        db = self._db()
+        row = db.execute(
+            """
+            SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = ?
+            FROM meetings WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
+                SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+            ))
+            """,
+            (uid, meeting_id, uid, uid),
+        ).fetchone()
+        if not row:
+            return None
+        t_row = db.execute(
+            "SELECT content FROM transcripts WHERE meeting_id = ? ORDER BY transcript_id DESC LIMIT 1",
+            (meeting_id,),
+        ).fetchone()
+        s_row = db.execute(
+            "SELECT content FROM summaries WHERE meeting_id = ? ORDER BY summary_id DESC LIMIT 1",
+            (meeting_id,),
+        ).fetchone()
+        return {
+            "meeting_id": row[0],
+            "meeting_name": row[1],
+            "video_url": row[2],
+            "created_at": _iso_utc(row[3]),
+            "is_owner": bool(row[4]),
+            "transcript": t_row[0] if t_row else None,
+            "summary": s_row[0] if s_row else None,
+        }
+
+    def get_meeting_video_for_owner(self, meeting_id: int, uid: str) -> tuple[bool, Optional[str]]:
+        row = self._db().execute(
+            "SELECT video_url FROM meetings WHERE meeting_id = ? AND owner_uid = ?",
+            (meeting_id, uid),
+        ).fetchone()
+        if not row:
+            return (False, None)
+        return (True, row[0])
+
+    def delete_meeting_record(self, meeting_id: int, uid: str) -> bool:
+        db = self._db()
+        with db:
+            cur = db.execute(
+                "DELETE FROM meetings WHERE meeting_id = ? AND owner_uid = ?",
+                (meeting_id, uid),
+            )
+            return cur.rowcount > 0
+
+    def get_authorized_video_record(
+        self, uid: str, *, meeting_id: Optional[int] = None, filename: Optional[str] = None
+    ) -> Optional[tuple[int, str]]:
+        db = self._db()
+        if meeting_id is not None:
+            row = db.execute(
+                """
+                SELECT meeting_id, video_url FROM meetings
+                WHERE meeting_id = ? AND (owner_uid = ? OR EXISTS (
+                    SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+                ))
+                """,
+                (meeting_id, uid, uid),
+            ).fetchone()
+            return (int(row[0]), row[1]) if row else None
+        if filename:
+            row = db.execute(
+                """
+                SELECT meeting_id, video_url FROM meetings
+                WHERE video_url = ? AND (owner_uid = ? OR EXISTS (
+                    SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+                ))
+                """,
+                (filename, uid, uid),
+            ).fetchone()
+            return (int(row[0]), row[1]) if row else None
+        return None
+
+    def is_video_authorized(self, filename: str, uid: str) -> bool:
+        return bool(
+            self._db().execute(
+                """
+                SELECT 1 FROM meetings WHERE video_url = ? AND (owner_uid = ? OR EXISTS (
+                    SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = ?
+                ))
+                """,
+                (filename, uid, uid),
+            ).fetchone()
+        )
+
+    def list_shares(self, meeting_id: int) -> list[str]:
+        rows = self._db().execute(
+            "SELECT recipient_uid FROM meeting_shares WHERE meeting_id = ? ORDER BY recipient_uid",
+            (meeting_id,),
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def add_share(self, meeting_id: int, recipient_uid: str) -> None:
+        db = self._db()
+        with db:
+            db.execute(
+                "INSERT OR IGNORE INTO meeting_shares (meeting_id, recipient_uid) VALUES (?, ?)",
+                (meeting_id, recipient_uid),
+            )
+
+    def revoke_share(self, meeting_id: int, recipient_uid: str) -> None:
+        db = self._db()
+        with db:
+            db.execute(
+                "DELETE FROM meeting_shares WHERE meeting_id = ? AND recipient_uid = ?",
+                (meeting_id, recipient_uid),
+            )
+
+    def add_transcript(self, meeting_id: int, content: str) -> None:
+        db = self._db()
+        with db:
+            db.execute("INSERT INTO transcripts (meeting_id, content) VALUES (?, ?)", (meeting_id, content))
+
+    def get_latest_transcript(self, meeting_id: int) -> Optional[str]:
+        row = self._db().execute(
+            "SELECT content FROM transcripts WHERE meeting_id = ? ORDER BY transcript_id DESC LIMIT 1",
+            (meeting_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def upsert_summary(self, meeting_id: int, content: str) -> None:
+        db = self._db()
+        with db:
+            db.execute("DELETE FROM summaries WHERE meeting_id = ?", (meeting_id,))
+            db.execute("INSERT INTO summaries (meeting_id, content) VALUES (?, ?)", (meeting_id, content))
+            db.execute("UPDATE meeting_history SET has_summary = 1 WHERE saved_meeting_id = ?", (meeting_id,))
+
+    def add_summary(self, meeting_id: int, content: str) -> None:
+        db = self._db()
+        with db:
+            db.execute("INSERT INTO summaries (meeting_id, content) VALUES (?, ?)", (meeting_id, content))
+            db.execute("UPDATE meeting_history SET has_summary = 1 WHERE saved_meeting_id = ?", (meeting_id,))
+
+    # ── Meeting History ──
+    def record_meeting_attendance(
+        self,
+        room_id: str,
+        user_uid: str,
+        meeting_name: str,
+        host_name: Optional[str] = None,
+        participant_count: int = 1,
+        attendance_status: str = "attended",
+    ) -> None:
+        if not room_id or not user_uid:
+            return
+        db = self._db()
+        with db:
+            db.execute(
+                """
+                INSERT INTO meeting_history (
+                    room_id, user_uid, meeting_name, host_name, participant_count, attendance_status
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(room_id, user_uid) DO UPDATE SET
+                    meeting_name = COALESCE(excluded.meeting_name, meeting_history.meeting_name),
+                    host_name = COALESCE(excluded.host_name, meeting_history.host_name),
+                    participant_count = MAX(meeting_history.participant_count, excluded.participant_count),
+                    attendance_status = CASE
+                        WHEN meeting_history.attendance_status = 'hosted' THEN 'hosted'
+                        ELSE excluded.attendance_status
+                    END
+                """,
+                (room_id, user_uid, meeting_name or "Untitled Meeting", host_name, max(1, int(participant_count or 1)), attendance_status),
+            )
+
+    def finalize_meeting_attendance(
+        self, room_id: str, user_uid: Optional[str] = None, duration_seconds: int = 0
+    ) -> None:
+        if not room_id:
+            return
+        secs = max(0, int(duration_seconds or 0))
+        db = self._db()
+        with db:
+            if user_uid:
+                db.execute(
+                    """
+                    UPDATE meeting_history
+                    SET ended_at = CURRENT_TIMESTAMP,
+                        duration_seconds = MAX(duration_seconds, ?)
+                    WHERE room_id = ? AND user_uid = ?
+                    """,
+                    (secs, room_id, user_uid),
+                )
+            else:
+                db.execute(
+                    """
+                    UPDATE meeting_history
+                    SET ended_at = CURRENT_TIMESTAMP,
+                        duration_seconds = MAX(duration_seconds, ?)
+                    WHERE room_id = ?
+                    """,
+                    (secs, room_id),
+                )
+
+    def link_saved_meeting_history(
+        self,
+        room_id: str,
+        user_uid: str,
+        saved_meeting_id: int,
+        has_summary: bool = False,
+        meeting_name: Optional[str] = None,
+    ) -> None:
+        if not room_id or not user_uid or not saved_meeting_id:
+            return
+        db = self._db()
+        with db:
+            db.execute(
+                """
+                INSERT INTO meeting_history (
+                    room_id, user_uid, meeting_name, attendance_status, ended_at, saved_meeting_id, has_recording, has_summary
+                ) VALUES (?, ?, ?, 'hosted', CURRENT_TIMESTAMP, ?, 1, ?)
+                ON CONFLICT(room_id, user_uid) DO UPDATE SET
+                    ended_at = CURRENT_TIMESTAMP,
+                    saved_meeting_id = excluded.saved_meeting_id,
+                    has_recording = 1,
+                    has_summary = MAX(meeting_history.has_summary, excluded.has_summary)
+                """,
+                (room_id, user_uid, meeting_name or "Recorded Meeting", saved_meeting_id, 1 if has_summary else 0),
+            )
+
+    def list_meeting_history(self, uid: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._db().execute(
+            """
+            SELECT h.history_id, h.room_id, h.meeting_name, h.host_name, h.participant_count,
+                   h.attendance_status, h.started_at, h.ended_at, h.duration_seconds,
+                   h.saved_meeting_id,
+                   CASE WHEN m.meeting_id IS NOT NULL AND COALESCE(m.video_url, '') != '' THEN 1 ELSE 0 END AS has_rec,
+                   CASE WHEN h.has_summary = 1 OR (m.meeting_id IS NOT NULL AND EXISTS(
+                       SELECT 1 FROM summaries s WHERE s.meeting_id = m.meeting_id
+                   )) THEN 1 ELSE 0 END AS has_sum
+            FROM meeting_history h
+            LEFT JOIN meetings m ON m.meeting_id = h.saved_meeting_id
+            WHERE h.user_uid = ?
+            ORDER BY h.started_at DESC
+            LIMIT ?
+            """,
+            (uid, limit),
+        ).fetchall()
+        return [
+            {
+                "history_id": r[0],
+                "room_id": r[1],
+                "meeting_name": r[2],
+                "host_name": r[3],
+                "participant_count": r[4] or 1,
+                "attendance_status": r[5] or "attended",
+                "started_at": _iso_utc(r[6]),
+                "ended_at": _iso_utc(r[7]),
+                "duration_seconds": r[8] or 0,
+                "saved_meeting_id": r[9] if r[10] else None,
+                "has_recording": bool(r[10]),
+                "has_summary": bool(r[11]),
+            }
+            for r in rows
+        ]
+
+    # ── Scheduled Meetings ──
+    def _row_to_scheduled(self, r) -> dict[str, Any]:
+        return {
+            "id": r[0],
+            "roomId": r[1],
+            "ownerUid": r[2],
+            "title": r[3],
+            "description": r[4] or "",
+            "dateTime": r[5],
+            "durationMinutes": int(r[6] or 60),
+            "timeZone": r[7] or "UTC",
+            "participants": json.loads(r[8] or "[]"),
+            "organizer": json.loads(r[9] or "{}"),
+            "inviteToken": r[10],
+            "inviteTokensByEmail": json.loads(r[11] or "{}"),
+            "meetingUrl": r[12],
+            "joinUrl": r[13],
+            "hostUrl": r[14],
+            "loginBase": r[15],
+            "emailResults": json.loads(r[16] or "[]"),
+            "createdAt": _iso_utc(r[17]),
+            "updatedAt": _iso_utc(r[18]),
+        }
+
+    def upsert_scheduled_meeting(self, data: dict[str, Any]) -> dict[str, Any]:
+        db = self._db()
+        with db:
+            db.execute(
+                """
+                INSERT INTO scheduled_meetings (
+                    id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                    time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                    meeting_url, join_url, host_url, login_base, email_results_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    description = excluded.description,
+                    date_time = excluded.date_time,
+                    duration_minutes = excluded.duration_minutes,
+                    time_zone = excluded.time_zone,
+                    participants_json = excluded.participants_json,
+                    invite_tokens_json = excluded.invite_tokens_json,
+                    email_results_json = excluded.email_results_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    data["id"],
+                    data["roomId"],
+                    data["ownerUid"],
+                    data["title"],
+                    data.get("description") or "",
+                    data["dateTime"],
+                    int(data.get("durationMinutes") or 60),
+                    data.get("timeZone") or "UTC",
+                    json.dumps(data.get("participants") or []),
+                    json.dumps(data.get("organizer") or {}),
+                    data.get("inviteToken"),
+                    json.dumps(data.get("inviteTokensByEmail") or {}),
+                    data.get("meetingUrl"),
+                    data.get("joinUrl"),
+                    data.get("hostUrl"),
+                    data.get("loginBase"),
+                    json.dumps(data.get("emailResults") or []),
+                ),
+            )
+        return self.get_scheduled_meeting(data["id"]) or data
+
+    def get_scheduled_meeting(self, meeting_id: str) -> Optional[dict[str, Any]]:
+        row = self._db().execute(
+            """
+            SELECT id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                   time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                   meeting_url, join_url, host_url, login_base, email_results_json, created_at, updated_at
+            FROM scheduled_meetings WHERE id = ?
+            """,
+            (meeting_id,),
+        ).fetchone()
+        return self._row_to_scheduled(row) if row else None
+
+    def list_scheduled_meetings_for_user(self, uid: str, email: Optional[str] = None) -> list[dict[str, Any]]:
+        rows = self._db().execute(
+            """
+            SELECT id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                   time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                   meeting_url, join_url, host_url, login_base, email_results_json, created_at, updated_at
+            FROM scheduled_meetings
+            ORDER BY date_time ASC
+            """
+        ).fetchall()
+        normalized_email = (email or "").strip().lower()
+        results = []
+        for r in rows:
+            item = self._row_to_scheduled(r)
+            if item["ownerUid"] == uid or (normalized_email and normalized_email in item["participants"]):
+                results.append(item)
+        return results
+
+    def delete_scheduled_meeting(self, meeting_id: str, owner_uid: str) -> bool:
+        db = self._db()
+        with db:
+            cur = db.execute(
+                "DELETE FROM scheduled_meetings WHERE id = ? AND owner_uid = ?",
+                (meeting_id, owner_uid),
+            )
+            return cur.rowcount > 0
+
 
 class PostgresPlatformStore:
     """Durable Neon / standard PostgreSQL store using psycopg3 ConnectionPool."""
@@ -654,7 +1128,115 @@ class PostgresPlatformStore:
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_notification_reads_uid ON notification_reads(user_uid, read_at DESC)")
                     conn.execute(
                         "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
-                        (_MIGRATION_VERSION,),
+                        (1,),
+                    )
+                if 2 not in applied:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS meetings (
+                            meeting_id BIGSERIAL PRIMARY KEY,
+                            user_id BIGINT,
+                            owner_uid TEXT,
+                            meeting_name TEXT,
+                            date_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            renamed_at TIMESTAMPTZ,
+                            video_url TEXT,
+                            audio_url TEXT
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_meetings_owner ON meetings(owner_uid)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_meetings_video_url ON meetings(video_url)")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS transcripts (
+                            transcript_id BIGSERIAL PRIMARY KEY,
+                            meeting_id BIGINT NOT NULL REFERENCES meetings(meeting_id) ON DELETE CASCADE,
+                            content TEXT
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_transcripts_meeting ON transcripts(meeting_id)")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS summaries (
+                            summary_id BIGSERIAL PRIMARY KEY,
+                            meeting_id BIGINT NOT NULL REFERENCES meetings(meeting_id) ON DELETE CASCADE,
+                            content TEXT
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_summaries_meeting ON summaries(meeting_id)")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS meeting_shares (
+                            meeting_id BIGINT NOT NULL REFERENCES meetings(meeting_id) ON DELETE CASCADE,
+                            recipient_uid TEXT NOT NULL,
+                            PRIMARY KEY (meeting_id, recipient_uid)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS meeting_history (
+                            history_id BIGSERIAL PRIMARY KEY,
+                            room_id TEXT NOT NULL,
+                            user_uid TEXT NOT NULL,
+                            meeting_name TEXT NOT NULL,
+                            host_name TEXT,
+                            participant_count INTEGER NOT NULL DEFAULT 1,
+                            attendance_status TEXT NOT NULL DEFAULT 'attended',
+                            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            ended_at TIMESTAMPTZ,
+                            duration_seconds INTEGER NOT NULL DEFAULT 0,
+                            saved_meeting_id BIGINT,
+                            has_recording BOOLEAN NOT NULL DEFAULT FALSE,
+                            has_summary BOOLEAN NOT NULL DEFAULT FALSE,
+                            UNIQUE(room_id, user_uid)
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_meeting_history_uid ON meeting_history(user_uid, started_at DESC)")
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS locker_states (
+                            uid TEXT PRIMARY KEY,
+                            locked BOOLEAN NOT NULL DEFAULT FALSE,
+                            password_hash TEXT,
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS scheduled_meetings (
+                            id TEXT PRIMARY KEY,
+                            room_id TEXT NOT NULL UNIQUE,
+                            owner_uid TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            description TEXT NOT NULL DEFAULT '',
+                            date_time TEXT NOT NULL,
+                            duration_minutes INTEGER NOT NULL DEFAULT 60,
+                            time_zone TEXT NOT NULL DEFAULT 'UTC',
+                            participants_json TEXT NOT NULL DEFAULT '[]',
+                            organizer_json TEXT NOT NULL DEFAULT '{}',
+                            invite_token TEXT,
+                            invite_tokens_json TEXT NOT NULL DEFAULT '{}',
+                            meeting_url TEXT,
+                            join_url TEXT,
+                            host_url TEXT,
+                            login_base TEXT,
+                            email_results_json TEXT NOT NULL DEFAULT '[]',
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        )
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_owner ON scheduled_meetings(owner_uid, date_time ASC)")
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
+                        (2,),
                     )
 
     def close(self) -> None:
@@ -688,15 +1270,25 @@ class PostgresPlatformStore:
             return False
 
     def storage_info(self) -> dict[str, Any]:
+        from services.recording_storage import recording_storage
+
+        rec_info = recording_storage.storage_info()
         return {
             "engine": "postgresql",
             "persistent": True,
             "is_production": IS_PRODUCTION,
             "persistent_disk_configured": True,
+            "recordings_backend": rec_info["backend"],
+            "recordings_persistent": rec_info["persistent"],
+            "active_rooms_mode": "in-memory-single-worker",
             "note": (
-                "Durable PostgreSQL storage active for feedback, admin accounts, "
-                "admin sessions, and notification read states. Meeting recordings and "
-                "legacy Locker tables still use local storage until migrated separately."
+                "Durable PostgreSQL storage active for feedback, admin accounts, sessions, notification reads, "
+                "scheduled meetings, meeting history, transcripts, summaries, shares, and Locker states."
+                + (
+                    " Recordings are stored durably in S3-compatible object storage."
+                    if rec_info["persistent"]
+                    else " Warning: video recording blobs still use ephemeral local disk until R2/S3 is configured."
+                )
             ),
         }
 
@@ -1069,6 +1661,528 @@ class PostgresPlatformStore:
             ).fetchall()
             return [r[0] for r in rows]
 
+        return self._run(op)
+
+    # ── Locker State ──
+    def has_locker_password(self, uid: str) -> bool:
+        if not uid:
+            return False
+        return bool(
+            self._run(
+                lambda c: (
+                    (row := c.execute("SELECT password_hash FROM locker_states WHERE uid = %s", (uid,)).fetchone())
+                    and bool(row[0])
+                )
+            )
+        )
+
+    def set_locker_password_hash(self, uid: str, pw_hash: str) -> None:
+        if not uid:
+            return
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO locker_states (uid, locked, password_hash, updated_at)
+                    VALUES (%s, FALSE, %s, NOW())
+                    ON CONFLICT(uid) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = NOW()
+                    """,
+                    (uid, pw_hash),
+                )
+        self._run(op)
+
+    def get_locker_password_hash(self, uid: str) -> Optional[str]:
+        if not uid:
+            return None
+        return self._run(
+            lambda c: (
+                row[0]
+                if (row := c.execute("SELECT password_hash FROM locker_states WHERE uid = %s", (uid,)).fetchone()) and row[0]
+                else None
+            )
+        )
+
+    def is_locker_locked(self, uid: str) -> bool:
+        if not uid:
+            return False
+        return bool(
+            self._run(
+                lambda c: (
+                    (row := c.execute("SELECT locked FROM locker_states WHERE uid = %s", (uid,)).fetchone())
+                    and bool(row[0])
+                )
+            )
+        )
+
+    def set_locker_locked(self, uid: str, locked: bool) -> None:
+        if not uid:
+            return
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO locker_states (uid, locked, updated_at)
+                    VALUES (%s, %s, NOW())
+                    ON CONFLICT(uid) DO UPDATE SET locked = EXCLUDED.locked, updated_at = NOW()
+                    """,
+                    (uid, bool(locked)),
+                )
+        self._run(op)
+
+    # ── Meetings, Transcripts, Summaries & Shares ──
+    def create_meeting(self, *, meeting_name: str, video_url: str, owner_uid: str, client_transcript: Optional[str] = None) -> int:
+        def op(conn):
+            with conn.transaction():
+                meeting_id = int(
+                    conn.execute(
+                        """
+                        INSERT INTO meetings (meeting_name, video_url, owner_uid, created_at, date_time)
+                        VALUES (%s, %s, %s, NOW(), NOW())
+                        RETURNING meeting_id
+                        """,
+                        (meeting_name, video_url, owner_uid),
+                    ).fetchone()[0]
+                )
+                if client_transcript:
+                    conn.execute(
+                        "INSERT INTO transcripts (meeting_id, content) VALUES (%s, %s)",
+                        (meeting_id, client_transcript),
+                    )
+                return meeting_id
+        return self._run(op)
+
+    def is_meeting_owner(self, meeting_id: int, uid: str) -> bool:
+        return bool(
+            self._run(
+                lambda c: c.execute(
+                    "SELECT 1 FROM meetings WHERE meeting_id = %s AND owner_uid = %s",
+                    (meeting_id, uid),
+                ).fetchone()
+            )
+        )
+
+    def meeting_exists(self, meeting_id: int) -> bool:
+        return bool(
+            self._run(lambda c: c.execute("SELECT 1 FROM meetings WHERE meeting_id = %s", (meeting_id,)).fetchone())
+        )
+
+    def list_meetings_for_user(self, uid: str) -> list[dict[str, Any]]:
+        def op(conn):
+            rows = conn.execute(
+                """
+                SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = %s,
+                       EXISTS(SELECT 1 FROM transcripts t WHERE t.meeting_id = meetings.meeting_id),
+                       EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = meetings.meeting_id)
+                FROM meetings WHERE owner_uid = %s OR meeting_id IN
+                (SELECT meeting_id FROM meeting_shares WHERE recipient_uid = %s)
+                ORDER BY COALESCE(created_at, date_time) DESC
+                """,
+                (uid, uid, uid),
+            ).fetchall()
+            return [
+                {
+                    "meeting_id": int(r[0]),
+                    "meeting_name": r[1],
+                    "video_url": r[2],
+                    "created_at": _iso_utc(r[3]),
+                    "is_owner": bool(r[4]),
+                    "has_transcript": bool(r[5]),
+                    "has_summary": bool(r[6]),
+                }
+                for r in rows
+            ]
+        return self._run(op)
+
+    def get_meeting_for_user(self, meeting_id: int, uid: str) -> Optional[dict[str, Any]]:
+        def op(conn):
+            row = conn.execute(
+                """
+                SELECT meeting_id, meeting_name, video_url, COALESCE(created_at, date_time), owner_uid = %s
+                FROM meetings WHERE meeting_id = %s AND (owner_uid = %s OR EXISTS (
+                    SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = %s
+                ))
+                """,
+                (uid, meeting_id, uid, uid),
+            ).fetchone()
+            if not row:
+                return None
+            t_row = conn.execute(
+                "SELECT content FROM transcripts WHERE meeting_id = %s ORDER BY transcript_id DESC LIMIT 1",
+                (meeting_id,),
+            ).fetchone()
+            s_row = conn.execute(
+                "SELECT content FROM summaries WHERE meeting_id = %s ORDER BY summary_id DESC LIMIT 1",
+                (meeting_id,),
+            ).fetchone()
+            return {
+                "meeting_id": int(row[0]),
+                "meeting_name": row[1],
+                "video_url": row[2],
+                "created_at": _iso_utc(row[3]),
+                "is_owner": bool(row[4]),
+                "transcript": t_row[0] if t_row else None,
+                "summary": s_row[0] if s_row else None,
+            }
+        return self._run(op)
+
+    def get_meeting_video_for_owner(self, meeting_id: int, uid: str) -> tuple[bool, Optional[str]]:
+        def op(conn):
+            row = conn.execute(
+                "SELECT video_url FROM meetings WHERE meeting_id = %s AND owner_uid = %s",
+                (meeting_id, uid),
+            ).fetchone()
+            if not row:
+                return (False, None)
+            return (True, row[0])
+        return self._run(op)
+
+    def delete_meeting_record(self, meeting_id: int, uid: str) -> bool:
+        def op(conn):
+            with conn.transaction():
+                cur = conn.execute(
+                    "DELETE FROM meetings WHERE meeting_id = %s AND owner_uid = %s",
+                    (meeting_id, uid),
+                )
+                return cur.rowcount > 0
+        return self._run(op)
+
+    def get_authorized_video_record(
+        self, uid: str, *, meeting_id: Optional[int] = None, filename: Optional[str] = None
+    ) -> Optional[tuple[int, str]]:
+        def op(conn):
+            if meeting_id is not None:
+                row = conn.execute(
+                    """
+                    SELECT meeting_id, video_url FROM meetings
+                    WHERE meeting_id = %s AND (owner_uid = %s OR EXISTS (
+                        SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = %s
+                    ))
+                    """,
+                    (meeting_id, uid, uid),
+                ).fetchone()
+                return (int(row[0]), row[1]) if row else None
+            if filename:
+                row = conn.execute(
+                    """
+                    SELECT meeting_id, video_url FROM meetings
+                    WHERE video_url = %s AND (owner_uid = %s OR EXISTS (
+                        SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = %s
+                    ))
+                    """,
+                    (filename, uid, uid),
+                ).fetchone()
+                return (int(row[0]), row[1]) if row else None
+            return None
+        return self._run(op)
+
+    def is_video_authorized(self, filename: str, uid: str) -> bool:
+        return bool(
+            self._run(
+                lambda c: c.execute(
+                    """
+                    SELECT 1 FROM meetings WHERE video_url = %s AND (owner_uid = %s OR EXISTS (
+                        SELECT 1 FROM meeting_shares WHERE meeting_id = meetings.meeting_id AND recipient_uid = %s
+                    ))
+                    """,
+                    (filename, uid, uid),
+                ).fetchone()
+            )
+        )
+
+    def list_shares(self, meeting_id: int) -> list[str]:
+        return self._run(
+            lambda c: [
+                r[0]
+                for r in c.execute(
+                    "SELECT recipient_uid FROM meeting_shares WHERE meeting_id = %s ORDER BY recipient_uid",
+                    (meeting_id,),
+                ).fetchall()
+            ]
+        )
+
+    def add_share(self, meeting_id: int, recipient_uid: str) -> None:
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO meeting_shares (meeting_id, recipient_uid) VALUES (%s, %s) ON CONFLICT (meeting_id, recipient_uid) DO NOTHING",
+                    (meeting_id, recipient_uid),
+                )
+        self._run(op)
+
+    def revoke_share(self, meeting_id: int, recipient_uid: str) -> None:
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    "DELETE FROM meeting_shares WHERE meeting_id = %s AND recipient_uid = %s",
+                    (meeting_id, recipient_uid),
+                )
+        self._run(op)
+
+    def add_transcript(self, meeting_id: int, content: str) -> None:
+        def op(conn):
+            with conn.transaction():
+                conn.execute("INSERT INTO transcripts (meeting_id, content) VALUES (%s, %s)", (meeting_id, content))
+        self._run(op)
+
+    def get_latest_transcript(self, meeting_id: int) -> Optional[str]:
+        return self._run(
+            lambda c: (
+                row[0]
+                if (row := c.execute("SELECT content FROM transcripts WHERE meeting_id = %s ORDER BY transcript_id DESC LIMIT 1", (meeting_id,)).fetchone())
+                else None
+            )
+        )
+
+    def upsert_summary(self, meeting_id: int, content: str) -> None:
+        def op(conn):
+            with conn.transaction():
+                conn.execute("DELETE FROM summaries WHERE meeting_id = %s", (meeting_id,))
+                conn.execute("INSERT INTO summaries (meeting_id, content) VALUES (%s, %s)", (meeting_id, content))
+                conn.execute("UPDATE meeting_history SET has_summary = TRUE WHERE saved_meeting_id = %s", (meeting_id,))
+        self._run(op)
+
+    def add_summary(self, meeting_id: int, content: str) -> None:
+        def op(conn):
+            with conn.transaction():
+                conn.execute("INSERT INTO summaries (meeting_id, content) VALUES (%s, %s)", (meeting_id, content))
+                conn.execute("UPDATE meeting_history SET has_summary = TRUE WHERE saved_meeting_id = %s", (meeting_id,))
+        self._run(op)
+
+    # ── Meeting History ──
+    def record_meeting_attendance(
+        self,
+        room_id: str,
+        user_uid: str,
+        meeting_name: str,
+        host_name: Optional[str] = None,
+        participant_count: int = 1,
+        attendance_status: str = "attended",
+    ) -> None:
+        if not room_id or not user_uid:
+            return
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO meeting_history (
+                        room_id, user_uid, meeting_name, host_name, participant_count, attendance_status
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT(room_id, user_uid) DO UPDATE SET
+                        meeting_name = COALESCE(EXCLUDED.meeting_name, meeting_history.meeting_name),
+                        host_name = COALESCE(EXCLUDED.host_name, meeting_history.host_name),
+                        participant_count = GREATEST(meeting_history.participant_count, EXCLUDED.participant_count),
+                        attendance_status = CASE
+                            WHEN meeting_history.attendance_status = 'hosted' THEN 'hosted'
+                            ELSE EXCLUDED.attendance_status
+                        END
+                    """,
+                    (room_id, user_uid, meeting_name or "Untitled Meeting", host_name, max(1, int(participant_count or 1)), attendance_status),
+                )
+        self._run(op)
+
+    def finalize_meeting_attendance(
+        self, room_id: str, user_uid: Optional[str] = None, duration_seconds: int = 0
+    ) -> None:
+        if not room_id:
+            return
+        secs = max(0, int(duration_seconds or 0))
+        def op(conn):
+            with conn.transaction():
+                if user_uid:
+                    conn.execute(
+                        """
+                        UPDATE meeting_history
+                        SET ended_at = NOW(), duration_seconds = GREATEST(duration_seconds, %s)
+                        WHERE room_id = %s AND user_uid = %s
+                        """,
+                        (secs, room_id, user_uid),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE meeting_history
+                        SET ended_at = NOW(), duration_seconds = GREATEST(duration_seconds, %s)
+                        WHERE room_id = %s
+                        """,
+                        (secs, room_id),
+                    )
+        self._run(op)
+
+    def link_saved_meeting_history(
+        self,
+        room_id: str,
+        user_uid: str,
+        saved_meeting_id: int,
+        has_summary: bool = False,
+        meeting_name: Optional[str] = None,
+    ) -> None:
+        if not room_id or not user_uid or not saved_meeting_id:
+            return
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO meeting_history (
+                        room_id, user_uid, meeting_name, attendance_status, ended_at, saved_meeting_id, has_recording, has_summary
+                    ) VALUES (%s, %s, %s, 'hosted', NOW(), %s, TRUE, %s)
+                    ON CONFLICT(room_id, user_uid) DO UPDATE SET
+                        ended_at = NOW(),
+                        saved_meeting_id = EXCLUDED.saved_meeting_id,
+                        has_recording = TRUE,
+                        has_summary = (meeting_history.has_summary OR EXCLUDED.has_summary)
+                    """,
+                    (room_id, user_uid, meeting_name or "Recorded Meeting", saved_meeting_id, bool(has_summary)),
+                )
+        self._run(op)
+
+    def list_meeting_history(self, uid: str, limit: int = 50) -> list[dict[str, Any]]:
+        def op(conn):
+            rows = conn.execute(
+                """
+                SELECT h.history_id, h.room_id, h.meeting_name, h.host_name, h.participant_count,
+                       h.attendance_status, h.started_at, h.ended_at, h.duration_seconds,
+                       h.saved_meeting_id,
+                       CASE WHEN m.meeting_id IS NOT NULL AND COALESCE(m.video_url, '') != '' THEN TRUE ELSE FALSE END AS has_rec,
+                       CASE WHEN h.has_summary = TRUE OR (m.meeting_id IS NOT NULL AND EXISTS(
+                           SELECT 1 FROM summaries s WHERE s.meeting_id = m.meeting_id
+                       )) THEN TRUE ELSE FALSE END AS has_sum
+                FROM meeting_history h
+                LEFT JOIN meetings m ON m.meeting_id = h.saved_meeting_id
+                WHERE h.user_uid = %s
+                ORDER BY h.started_at DESC
+                LIMIT %s
+                """,
+                (uid, limit),
+            ).fetchall()
+            return [
+                {
+                    "history_id": int(r[0]),
+                    "room_id": r[1],
+                    "meeting_name": r[2],
+                    "host_name": r[3],
+                    "participant_count": int(r[4] or 1),
+                    "attendance_status": r[5] or "attended",
+                    "started_at": _iso_utc(r[6]),
+                    "ended_at": _iso_utc(r[7]),
+                    "duration_seconds": int(r[8] or 0),
+                    "saved_meeting_id": int(r[9]) if r[10] else None,
+                    "has_recording": bool(r[10]),
+                    "has_summary": bool(r[11]),
+                }
+                for r in rows
+            ]
+        return self._run(op)
+
+    # ── Scheduled Meetings ──
+    def _row_to_scheduled(self, r) -> dict[str, Any]:
+        return {
+            "id": r[0],
+            "roomId": r[1],
+            "ownerUid": r[2],
+            "title": r[3],
+            "description": r[4] or "",
+            "dateTime": r[5],
+            "durationMinutes": int(r[6] or 60),
+            "timeZone": r[7] or "UTC",
+            "participants": json.loads(r[8] or "[]"),
+            "organizer": json.loads(r[9] or "{}"),
+            "inviteToken": r[10],
+            "inviteTokensByEmail": json.loads(r[11] or "{}"),
+            "meetingUrl": r[12],
+            "joinUrl": r[13],
+            "hostUrl": r[14],
+            "loginBase": r[15],
+            "emailResults": json.loads(r[16] or "[]"),
+            "createdAt": _iso_utc(r[17]),
+            "updatedAt": _iso_utc(r[18]),
+        }
+
+    def upsert_scheduled_meeting(self, data: dict[str, Any]) -> dict[str, Any]:
+        def op(conn):
+            with conn.transaction():
+                conn.execute(
+                    """
+                    INSERT INTO scheduled_meetings (
+                        id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                        time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                        meeting_url, join_url, host_url, login_base, email_results_json, updated_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = EXCLUDED.title,
+                        description = EXCLUDED.description,
+                        date_time = EXCLUDED.date_time,
+                        duration_minutes = EXCLUDED.duration_minutes,
+                        time_zone = EXCLUDED.time_zone,
+                        participants_json = EXCLUDED.participants_json,
+                        invite_tokens_json = EXCLUDED.invite_tokens_json,
+                        email_results_json = EXCLUDED.email_results_json,
+                        updated_at = NOW()
+                    """,
+                    (
+                        data["id"],
+                        data["roomId"],
+                        data["ownerUid"],
+                        data["title"],
+                        data.get("description") or "",
+                        data["dateTime"],
+                        int(data.get("durationMinutes") or 60),
+                        data.get("timeZone") or "UTC",
+                        json.dumps(data.get("participants") or []),
+                        json.dumps(data.get("organizer") or {}),
+                        data.get("inviteToken"),
+                        json.dumps(data.get("inviteTokensByEmail") or {}),
+                        data.get("meetingUrl"),
+                        data.get("joinUrl"),
+                        data.get("hostUrl"),
+                        data.get("loginBase"),
+                        json.dumps(data.get("emailResults") or []),
+                    ),
+                )
+        self._run(op)
+        return self.get_scheduled_meeting(data["id"]) or data
+
+    def get_scheduled_meeting(self, meeting_id: str) -> Optional[dict[str, Any]]:
+        def op(conn):
+            row = conn.execute(
+                """
+                SELECT id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                       time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                       meeting_url, join_url, host_url, login_base, email_results_json, created_at, updated_at
+                FROM scheduled_meetings WHERE id = %s
+                """,
+                (meeting_id,),
+            ).fetchone()
+            return self._row_to_scheduled(row) if row else None
+        return self._run(op)
+
+    def list_scheduled_meetings_for_user(self, uid: str, email: Optional[str] = None) -> list[dict[str, Any]]:
+        def op(conn):
+            rows = conn.execute(
+                """
+                SELECT id, room_id, owner_uid, title, description, date_time, duration_minutes,
+                       time_zone, participants_json, organizer_json, invite_token, invite_tokens_json,
+                       meeting_url, join_url, host_url, login_base, email_results_json, created_at, updated_at
+                FROM scheduled_meetings
+                ORDER BY date_time ASC
+                """
+            ).fetchall()
+            normalized_email = (email or "").strip().lower()
+            results = []
+            for r in rows:
+                item = self._row_to_scheduled(r)
+                if item["ownerUid"] == uid or (normalized_email and normalized_email in item["participants"]):
+                    results.append(item)
+            return results
+        return self._run(op)
+
+    def delete_scheduled_meeting(self, meeting_id: str, owner_uid: str) -> bool:
+        def op(conn):
+            with conn.transaction():
+                cur = conn.execute(
+                    "DELETE FROM scheduled_meetings WHERE id = %s AND owner_uid = %s",
+                    (meeting_id, owner_uid),
+                )
+                return cur.rowcount > 0
         return self._run(op)
 
 

@@ -12,7 +12,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
-from models.db import finalize_meeting_attendance, record_meeting_attendance
+from models.platform_store import platform_store
 from routes.inclusive import SIGN_LABELS
 from inclusive.speech_to_text import MAX_AUDIO_BYTES, LANGUAGES, validate_wav, transcribe_wav
 from services.collab_invites import (
@@ -176,7 +176,7 @@ async def close_room(room_id: str, request: Request):
     await require_host(request, room)
     for member in room["members"].values():
         member["status"] = "rejected"
-    finalize_meeting_attendance(room_id)
+    platform_store.finalize_meeting_attendance(room_id)
     invalidate_recording(room)
     active_rooms.pop(room_id, None)
     for socket in list(room["participants"].values()):
@@ -600,7 +600,7 @@ async def websocket_signaling(websocket: WebSocket):
     joined_at = monotonic()
     participant_total = max(1, len(room["participants"]))
     if member.get("firebase_uid"):
-        record_meeting_attendance(
+        platform_store.record_meeting_attendance(
             room_id=room_id,
             user_uid=member["firebase_uid"],
             meeting_name=room["name"],
@@ -611,7 +611,7 @@ async def websocket_signaling(websocket: WebSocket):
     for active_uid in list(room["participants"]):
         active_member = room["members"].get(active_uid)
         if active_member and active_member.get("firebase_uid"):
-            record_meeting_attendance(
+            platform_store.record_meeting_attendance(
                 room_id=room_id,
                 user_uid=active_member["firebase_uid"],
                 meeting_name=room["name"],
@@ -785,7 +785,7 @@ async def websocket_signaling(websocket: WebSocket):
         if room["participants"].get(user_id) is websocket:
             del room["participants"][user_id]
             if member.get("firebase_uid"):
-                finalize_meeting_attendance(
+                platform_store.finalize_meeting_attendance(
                     room_id=room_id,
                     user_uid=member["firebase_uid"],
                     duration_seconds=max(1, int(monotonic() - joined_at)),
