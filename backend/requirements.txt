@@ -8,3 +8,4 @@ firebase-admin>=6.5,<8
 opencv-python-headless>=4.9,<5
 Pillow>=10,<13
 SpeechRecognition>=3.10,<4
+psycopg[binary,pool]>=3.2,<4

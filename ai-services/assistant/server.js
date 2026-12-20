@@ -207,10 +207,9 @@ console.log(
 
 app.use(express.json({ limit: "2mb" }));
 
-// ── Feedback endpoint ────────────────────────────────────────────────────────
-const feedbackMessages = [];
+// ── Feedback endpoint (forwarded to persistent FastAPI SQLite storage) ────────
 app.post("/api/feedback", async (req, res) => {
-  const { name, email, message } = req.body || {};
+  const { name, email, category, message, idempotencyKey, idempotency_key } = req.body || {};
   if (typeof name !== "string" || !name.trim() || name.length > 120) {
     return res.status(400).json({ error: "Please provide your name." });
   }
@@ -220,17 +219,63 @@ app.post("/api/feedback", async (req, res) => {
   if (typeof message !== "string" || !message.trim() || message.length > 4000) {
     return res.status(400).json({ error: "Please enter a message (max 4000 characters)." });
   }
-  const entry = {
-    id: `fb-${Date.now().toString(36)}`,
-    name: name.trim(),
-    email: email.trim(),
-    message: message.trim(),
-    createdAt: new Date().toISOString(),
-  };
-  feedbackMessages.push(entry);
-  if (feedbackMessages.length > 200) feedbackMessages.shift();
-  console.log(`[Feedback] Received from ${entry.name} (${entry.email})`);
-  return res.json({ ok: true, id: entry.id, message: "Thank you for your feedback!" });
+
+  const backendUrl = (process.env.CONNECTVEE_MEETING_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+  const headers = { "Content-Type": "application/json" };
+  const authHeader = req.get("authorization");
+  if (authHeader) headers.Authorization = authHeader;
+
+  try {
+    const resp = await fetch(`${backendUrl}/feedback`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: name.trim(),
+        email: email.trim(),
+        category: typeof category === "string" ? category.trim() : "general",
+        message: message.trim(),
+        idempotency_key: typeof (idempotencyKey || idempotency_key) === "string"
+          ? String(idempotencyKey || idempotency_key).trim()
+          : undefined,
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return res.status(resp.status).json({ error: data.detail || data.error || "Could not save feedback right now." });
+    }
+
+    // Optional non-blocking email alert using existing configured email provider (never blocks or fails saving).
+    const adminNotifyEmail = (process.env.ADMIN_NOTIFICATION_EMAIL || "").trim();
+    const emailMode = emailService?.getState?.().emailMode;
+    if (!data.duplicate && adminNotifyEmail && emailMode && emailMode !== "none" && emailMode !== "ethereal") {
+      const safeCategory = typeof category === "string" ? category.trim() || "general" : "general";
+      void emailService
+        .sendMailWithRetry((fromAddr) => ({
+          from: `"ConnectVee Feedback" <${fromAddr}>`,
+          to: adminNotifyEmail,
+          subject: `[ConnectVee Feedback] ${data.id} (${safeCategory})`,
+          text: `New feedback received on ConnectVee.\nID: ${data.id}\nFrom: ${name.trim()} <${email.trim()}>\nCategory: ${safeCategory}\n\n${message.trim()}`,
+        }))
+        .catch((err) => {
+          console.warn("[Feedback] Optional admin email alert failed:", formatEmailFailure(err));
+        });
+    }
+
+    console.log(`[Feedback] Persisted ${data.id} from ${name.trim()} (${email.trim()})`);
+    return res.json({
+      ok: true,
+      id: data.id,
+      status: data.status || "new",
+      duplicate: Boolean(data.duplicate),
+      message: data.message || "Thank you for your feedback!",
+    });
+  } catch (err) {
+    console.error("[Feedback] Backend persistence failed:", err?.message || err);
+    return res.status(503).json({
+      error: "Feedback storage is temporarily unavailable. Please try again in a moment.",
+    });
+  }
 });
 
 // ── Health check ─────────────────────────────────────────────────────────────

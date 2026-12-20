@@ -8,7 +8,7 @@
       (function () {
         try {
           var p = location.pathname.toLowerCase();
-          var key = p.indexOf("/dashboard") === 0 ? "dashboard"
+          var key = (p.indexOf("/dashboard") === 0 || p.indexOf("/admin") === 0) ? "dashboard"
             : (p.indexOf("/signin") === 0 || p.indexOf("/signup") === 0 || p.indexOf("/verify-email") === 0 || p.indexOf("/forgot-password") === 0) ? "auth"
             : "landing";
           var urlTheme = new URLSearchParams(location.search).get("theme");

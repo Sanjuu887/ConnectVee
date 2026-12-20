@@ -4,6 +4,7 @@ import {
   Routes,
   Route,
   Navigate,
+  Link,
   useLocation,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
@@ -20,6 +21,9 @@ import AuthFlipPage from "./components/auth/AuthFlipPage";
 import EmailVerification from "./components/auth/EmailVerification";
 import ForgotPassword from "./components/auth/ForgotPassword";
 import Dashboard from "./components/auth/Dashboard";
+import AdminLoginPage from "./components/admin/AdminLoginPage";
+import AdminDashboard from "./components/admin/AdminDashboard";
+import { verifyAdminSession, hasStoredAdminSession } from "./utils/adminAuth";
 
 // Protected Route Component — requires both authenticated and email-verified session
 const ProtectedRoute = ({ children }) => {
@@ -158,6 +162,83 @@ function LandingRoute() {
   );
 }
 
+const AdminRoute = () => {
+  const [status, setStatus] = useState(() =>
+    hasStoredAdminSession() ? "checking" : "unauth",
+  );
+  const [admin, setAdmin] = useState(null);
+  const [error, setError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    if (!hasStoredAdminSession()) {
+      setStatus("unauth");
+      setAdmin(null);
+      return;
+    }
+    let active = true;
+    setStatus("checking");
+    setError("");
+    verifyAdminSession()
+      .then((verified) => {
+        if (!active) return;
+        if (verified) {
+          setAdmin(verified);
+          setStatus("ok");
+        } else {
+          setAdmin(null);
+          setStatus("unauth");
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setError("Could not reach the backend to verify your admin session. Please retry.");
+        setStatus("error");
+      });
+    return () => {
+      active = false;
+    };
+  }, [retryCount]);
+
+  if (status === "checking") {
+    return (
+      <ConnectVeeLoader
+        fullscreen
+        size="lg"
+        message="Verifying admin session..."
+        submessage="Confirming administrator credentials with the server"
+      />
+    );
+  }
+  if (status === "error") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center gap-4 bg-[var(--cv-bg)] text-[var(--cv-text)]">
+        <p className="text-sm text-rose-400 max-w-md">{error}</p>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setRetryCount((c) => c + 1)}
+            className="px-4 py-2 rounded-full bg-sky-500 text-slate-950 text-xs font-semibold cursor-pointer"
+          >
+            Retry
+          </button>
+          <Link
+            to="/admin/login"
+            replace
+            className="px-4 py-2 rounded-full border border-white/20 text-xs font-medium no-underline"
+          >
+            Go to Admin Sign In
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  if (status !== "ok" || !admin) {
+    return <Navigate to="/admin/login" replace />;
+  }
+  return <AdminDashboard admin={admin} />;
+};
+
 const PORTAL_TITLES = {
   "/": "ConnectVee",
   "/signin": "ConnectVee · Sign In",
@@ -165,6 +246,8 @@ const PORTAL_TITLES = {
   "/verify-email": "ConnectVee · Verify Email",
   "/forgot-password": "ConnectVee · Reset Password",
   "/dashboard": "ConnectVee · Dashboard",
+  "/admin/login": "ConnectVee · Admin Sign In",
+  "/admin": "ConnectVee · Admin Dashboard",
 };
 
 function RouteTitleManager() {
@@ -218,6 +301,10 @@ function App() {
                 </ProtectedRoute>
               }
             />
+
+            {/* Admin Console Routes (separate server-verified admin session) */}
+            <Route path="/admin/login" element={<AdminLoginPage />} />
+            <Route path="/admin" element={<AdminRoute />} />
 
             {/* Catch all - redirect to landing page */}
             <Route path="*" element={<Navigate to="/" />} />

@@ -58,3 +58,12 @@ GROQ_MAX_AUDIO_BYTES = GROQ_MAX_AUDIO_MB * 1024 * 1024
 LOCKER_MEDIA_TICKET_TTL_SECONDS = _positive_int(
     "LOCKER_MEDIA_TICKET_TTL_SECONDS", 300, minimum=30, maximum=3600
 )
+
+# Durable PostgreSQL connection (Neon / standard Postgres) for feedback, admin auth,
+# admin sessions, and notification read states. Local dev falls back to SQLite only
+# when IS_PRODUCTION is False and DATABASE_URL is unset.
+DATABASE_URL = (os.getenv("PLATFORM_DATABASE_URL") or os.getenv("DATABASE_URL") or "").strip().strip('"').strip("'")
+DB_POOL_MIN = _positive_int("DB_POOL_MIN", 1, minimum=1, maximum=10)
+DB_POOL_MAX = _positive_int("DB_POOL_MAX", 5, minimum=1, maximum=20)
+if DB_POOL_MAX < DB_POOL_MIN:
+    DB_POOL_MAX = DB_POOL_MIN

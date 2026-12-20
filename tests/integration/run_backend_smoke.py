@@ -842,6 +842,156 @@ def check_media_tickets_and_production_hardening():
     print("PASS signed media tickets (valid/Range/HEAD/expired/tampered/wrong-resource/locked/revoked), upload cap, and CORS policy")
 
 
+def check_admin_feedback_and_notifications():
+    from fastapi.testclient import TestClient
+    from main import app
+    from models.db import conn
+    from routes.admin import provision_admin_user
+
+    # 1. Provision admin securely (password hashed via scrypt, never stored plaintext)
+    admin_pw = "FixtureAdmin!2026"
+    provision_admin_user("admin@example.com", "Test Admin", admin_pw)
+    stored_hash = conn.execute("SELECT password_hash FROM admin_users WHERE email = ?", ("admin@example.com",)).fetchone()[0]
+    assert stored_hash.startswith("scrypt$") and admin_pw not in stored_hash
+
+    with TestClient(app) as client:
+        # 2. Public feedback submission, validation, optional Firebase UID, and duplicate prevention
+        assert client.post("/feedback", json={"name": "", "email": "bad", "message": ""}).status_code == 422
+        assert client.post("/feedback", json={"name": "Alice", "email": "not-an-email", "message": "Hello"}).status_code == 400
+        fb1_res = client.post("/feedback", json={
+            "name": "Alice",
+            "email": "alice@example.com",
+            "category": "bug",
+            "message": "Found a theme glitch on reload.",
+            "idempotency_key": "idem-alice-1",
+        })
+        assert fb1_res.status_code == 200, fb1_res.text
+        fb1 = fb1_res.json()
+        assert fb1["ok"] is True and fb1["status"] == "new" and fb1["duplicate"] is False
+
+        # Repeating same idempotency_key returns existing entry without creating a duplicate row
+        fb1_dup = client.post("/feedback", json={
+            "name": "Alice",
+            "email": "alice@example.com",
+            "category": "bug",
+            "message": "Found a theme glitch on reload.",
+            "idempotency_key": "idem-alice-1",
+        }).json()
+        assert fb1_dup["id"] == fb1["id"] and fb1_dup["duplicate"] is True
+
+        with patch("routes.feedback.verify_token", side_effect=test_verify):
+            fb2 = client.post(
+                "/feedback",
+                headers={"Authorization": "Bearer fixture.host.valid"},
+                json={"name": "Bob", "email": "bob@example.com", "category": "feature", "message": "Add keyboard shortcuts"},
+            ).json()
+            assert fb2["ok"] is True
+
+        # 3. Unauthorized access to EVERY admin endpoint must fail (including regular Firebase JWTs!)
+        for method, route in (
+            ("GET", "/admin/session"),
+            ("GET", "/admin/feedback/stats"),
+            ("GET", "/admin/feedback"),
+            ("GET", f"/admin/feedback/{fb1['id']}"),
+            ("PATCH", f"/admin/feedback/{fb1['id']}"),
+            ("POST", f"/admin/feedback/{fb1['id']}/notes"),
+            ("POST", f"/admin/feedback/{fb1['id']}/replies"),
+            ("POST", "/admin/logout"),
+        ):
+            assert client.request(method, route).status_code == 401
+            assert client.request(method, route, headers={"Authorization": "Bearer header.payload.signature"}).status_code == 401
+            assert client.request(method, route, headers={"Authorization": "Bearer fixture.host.valid"}).status_code == 401
+
+        # 4. Admin login: wrong password rejected, valid login returns opaque token
+        assert client.post("/admin/login", json={"email": "admin@example.com", "password": "wrong-password"}).status_code == 401
+        login_res = client.post("/admin/login", json={"email": "admin@example.com", "password": admin_pw})
+        assert login_res.status_code == 200, login_res.text
+        admin_token = login_res.json()["token"]
+        assert "." not in admin_token
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+        # Session token stored ONLY as SHA-256 hash
+        assert conn.execute("SELECT 1 FROM admin_sessions WHERE token_hash = ?", (admin_token,)).fetchone() is None
+        assert client.get("/admin/session", headers=admin_headers).json()["admin"]["role"] == "admin"
+
+        # 5. Admin stats, search, filter, sort, pagination, detail, status update, notes, replies
+        stats = client.get("/admin/feedback/stats", headers=admin_headers).json()
+        assert (stats["total"], stats["new"], stats["pending"], stats["in_progress"], stats["resolved"]) == (2, 2, 0, 0, 0)
+
+        paged = client.get("/admin/feedback?page=1&page_size=1&sort=newest", headers=admin_headers).json()
+        assert paged["total"] == 2 and paged["total_pages"] == 2 and len(paged["items"]) == 1
+
+        filtered = client.get("/admin/feedback?status=new&category=bug&q=glitch", headers=admin_headers).json()
+        assert filtered["total"] == 1 and filtered["items"][0]["id"] == fb1["id"]
+
+        assert client.patch(f"/admin/feedback/{fb1['id']}", headers=admin_headers, json={"status": "in_progress"}).json()["status"] == "in_progress"
+        assert client.patch(f"/admin/feedback/{fb1['id']}", headers=admin_headers, json={"status": "bogus"}).status_code == 400
+        assert client.post(f"/admin/feedback/{fb1['id']}/notes", headers=admin_headers, json={"content": "Investigating reload bug"}).status_code == 200
+        assert client.post(f"/admin/feedback/{fb1['id']}/replies", headers=admin_headers, json={"message": "Thanks, we reproduced this!"}).status_code == 200
+
+        detail = client.get(f"/admin/feedback/{fb1['id']}", headers=admin_headers).json()
+        assert detail["status"] == "in_progress"
+        assert len(detail["notes"]) == 1 and detail["notes"][0]["admin_email"] == "admin@example.com"
+        assert len(detail["replies"]) == 1 and detail["replies"][0]["delivery_status"] == "recorded"
+
+        detail_bob = client.get(f"/admin/feedback/{fb2['id']}", headers=admin_headers).json()
+        assert detail_bob["user_uid"] == "fixture-host"
+
+        stats_after = client.get("/admin/feedback/stats", headers=admin_headers).json()
+        assert stats_after["new"] == 1 and stats_after["in_progress"] == 1
+
+        # 6. Admin logout revokes session immediately
+        assert client.post("/admin/logout", headers=admin_headers).status_code == 200
+        assert client.get("/admin/session", headers=admin_headers).status_code == 401
+
+        # 7. Notification read state: auth required, account isolation, deduplication, persistence
+        assert client.get("/notifications/reads").status_code == 401
+        with patch("services.locker_auth.verify_token", side_effect=test_verify):
+            host_h = {"Authorization": "Bearer fixture.host.valid"}
+            other_h = {"Authorization": "Bearer fixture.other.valid"}
+            assert client.get("/notifications/reads", headers=host_h).json()["read_ids"] == []
+            marked = client.post("/notifications/read", headers=host_h, json={"notification_ids": ["sched-1", "sched-1"]})
+            assert marked.status_code == 200 and "sched-1" in marked.json()["read_ids"]
+            # Account isolation: User B must still see sched-1 as unread
+            assert client.get("/notifications/reads", headers=other_h).json()["read_ids"] == []
+            # Mark all read persists across subsequent fetches (refresh/re-login)
+            client.post("/notifications/read-all", headers=host_h, json={"notification_ids": ["sched-1", "sched-2", "sched-3"]})
+            read_after = set(client.get("/notifications/reads", headers=host_h).json()["read_ids"])
+            assert {"sched-1", "sched-2", "sched-3"}.issubset(read_after)
+
+        # 8. Brute-force rate limiting on admin login (1 failure occurred earlier, 7 more hit limit = 8)
+        for i in range(7):
+            assert client.post("/admin/login", json={"email": "admin@example.com", "password": "bad"}).status_code == 401
+        assert client.post("/admin/login", json={"email": "admin@example.com", "password": admin_pw}).status_code == 429
+
+    # 9. PostgreSQL config validation: fail-fast in production, SSL enforced, URL normalization
+    from models.platform_store import normalize_postgres_url, validate_platform_db_config
+    try:
+        validate_platform_db_config(database_url="", is_production=True)
+        raise AssertionError("Production must fail fast when DATABASE_URL is missing")
+    except RuntimeError as exc:
+        assert "DATABASE_URL" in str(exc)
+
+    assert validate_platform_db_config(database_url="", is_production=False) == ("sqlite", None)
+
+    normalized = normalize_postgres_url("postgres://user:pass@ep-demo-pooler.aws.neon.tech/neondb", is_production=True)
+    assert normalized.startswith("postgresql://") and "sslmode=require" in normalized
+
+    try:
+        normalize_postgres_url("postgresql://user:pass@ep-demo-pooler.aws.neon.tech/neondb?sslmode=disable", is_production=True)
+        raise AssertionError("Production must reject sslmode=disable on remote Postgres")
+    except RuntimeError as exc:
+        assert "sslmode=disable" in str(exc)
+
+    try:
+        normalize_postgres_url("mysql://user:pass@host/db", is_production=True)
+        raise AssertionError("Non-PostgreSQL URL must be rejected")
+    except RuntimeError as exc:
+        assert "PostgreSQL" in str(exc)
+
+    print("PASS persistent feedback, admin scrypt auth/RBAC/CRUD/pagination/rate-limit, notification read persistence, and Postgres fail-fast/SSL policy")
+
+
 if __name__ == "__main__":
     tests = Path(__file__).resolve().parent
     project = tests.parents[1]
@@ -876,7 +1026,7 @@ if __name__ == "__main__":
         shutil.copy2(__file__, runner)
         subprocess.run(
             [sys.executable, "-B", "-u", "-c",
-             "from run_backend_smoke import check_app, check_inclusive, check_locker_storage_policy, check_recording_consent, check_identity_security, check_wav_speech_fallback, check_media_tickets_and_production_hardening; "
-             "check_app(); check_locker_storage_policy(); check_recording_consent(); check_inclusive(); check_identity_security(); check_wav_speech_fallback(); check_media_tickets_and_production_hardening()"],
+             "from run_backend_smoke import check_app, check_inclusive, check_locker_storage_policy, check_recording_consent, check_identity_security, check_wav_speech_fallback, check_media_tickets_and_production_hardening, check_admin_feedback_and_notifications; "
+             "check_app(); check_locker_storage_policy(); check_recording_consent(); check_inclusive(); check_identity_security(); check_wav_speech_fallback(); check_media_tickets_and_production_hardening(); check_admin_feedback_and_notifications()"],
             cwd=backend, env={**os.environ, "GROQ_API_KEY": ""}, check=True, timeout=60,
         )

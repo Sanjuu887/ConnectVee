@@ -30,7 +30,7 @@ export function getPageKeyForPortalPath(pathname = "/") {
   ) {
     return "auth";
   }
-  if (path.startsWith("/dashboard")) return "dashboard";
+  if (path.startsWith("/dashboard") || path.startsWith("/admin")) return "dashboard";
   return "landing";
 }
 

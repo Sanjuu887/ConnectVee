@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
 import { LuMoon, LuSun, LuArrowLeft } from "react-icons/lu";
 import { useTheme } from "../../context/ThemeContext";
+import { useAuth } from "../../context/AuthContext";
+import { hasStoredAdminSession } from "../../utils/adminAuth";
 import { ConnectVeeEmblem } from "../landing/CinematicNavbar";
 import AuthInfinity3D from "./AuthInfinity3D";
 import "../../styles/auth.css";
@@ -15,7 +17,13 @@ export default function AuthShell({
   back = null,
 }) {
   const { theme, toggleTheme } = useTheme();
+  const { currentUser } = useAuth();
   const isLight = theme === "light";
+  const logoTarget = hasStoredAdminSession()
+    ? "/admin"
+    : currentUser?.emailVerified
+      ? "/dashboard"
+      : "/";
 
   return (
     <div
@@ -71,7 +79,7 @@ export default function AuthShell({
 
         {/* Top Bar inside Brand Panel */}
         <div className="relative z-10 flex items-center justify-between gap-4 shrink-0">
-          <Link to="/" className="w-fit no-underline">
+          <Link to={logoTarget} className="w-fit no-underline">
             <ConnectVeeEmblem darkSurface={!isLight} size={30} />
           </Link>
 

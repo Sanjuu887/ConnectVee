@@ -1,12 +1,38 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LuX } from "react-icons/lu";
 
+import { auth } from "../../config/firebase";
 import { buildAiBackendUrl } from "../../config/networkConfig";
+import { getValidIdToken } from "../../services/authService";
+
+const FEEDBACK_CATEGORIES = [
+  { value: "general", label: "General Feedback" },
+  { value: "bug", label: "Bug Report" },
+  { value: "feature", label: "Feature Request" },
+  { value: "account", label: "Account / Sign-In" },
+  { value: "security", label: "Security Concern" },
+  { value: "other", label: "Other" },
+];
+
+function createIdempotencyKey() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `fb-key-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export default function ContactBand({ open, onClose }) {
-  const [formData, setFormData] = useState({ name: "", email: "", message: "" });
+  const [formData, setFormData] = useState({
+    name: "",
+    email: "",
+    category: "general",
+    message: "",
+  });
   const [status, setStatus] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [submittedId, setSubmittedId] = useState("");
+  const idempotencyKeyRef = useRef(createIdempotencyKey());
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -20,18 +46,39 @@ export default function ContactBand({ open, onClose }) {
   if (!open) return null;
 
   const handleChange = (e) => {
-    setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
+    const { name, value } = e.target;
+    setFormData((prev) => ({ ...prev, [name]: value }));
+    // Generate a fresh key only when content changes after an error/edit.
+    idempotencyKeyRef.current = createIdempotencyKey();
+    if (status === "error" || status === "success") {
+      setStatus("");
+      setErrorMsg("");
+      setSubmittedId("");
+    }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setStatus("sending");
     setErrorMsg("");
+    setSubmittedId("");
     try {
+      const headers = { "Content-Type": "application/json" };
+      if (auth.currentUser) {
+        const token = await getValidIdToken(auth.currentUser, false).catch(() => null);
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+
       const res = await fetch(buildAiBackendUrl("/api/feedback"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData),
+        headers,
+        body: JSON.stringify({
+          ...formData,
+          idempotencyKey: idempotencyKeyRef.current,
+        }),
+        signal: AbortSignal.timeout(15000),
       });
       const contentType = res.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) {
@@ -44,10 +91,18 @@ export default function ContactBand({ open, onClose }) {
         throw new Error(data.error || "Unable to send message right now.");
       }
       setStatus("success");
-      setFormData({ name: "", email: "", message: "" });
+      setSubmittedId(data.id || "");
+      setFormData({ name: "", email: "", category: "general", message: "" });
+      idempotencyKeyRef.current = createIdempotencyKey();
     } catch (err) {
       setStatus("error");
-      setErrorMsg(err.message || "Could not reach the feedback endpoint.");
+      setErrorMsg(
+        err?.name === "TimeoutError"
+          ? "Request timed out (possible server cold start). Please retry — your message won't be duplicated."
+          : err.message || "Could not reach the feedback endpoint.",
+      );
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
@@ -99,6 +154,7 @@ export default function ContactBand({ open, onClose }) {
                 value={formData.name}
                 onChange={handleChange}
                 required
+                maxLength={120}
                 placeholder="Your name"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-white/12 bg-[#04070b] text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#38bdf8]"
               />
@@ -117,10 +173,33 @@ export default function ContactBand({ open, onClose }) {
                 value={formData.email}
                 onChange={handleChange}
                 required
+                maxLength={254}
                 placeholder="name@company.com"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-white/12 bg-[#04070b] text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#38bdf8]"
               />
             </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="cv-contact-category"
+              className="block cv-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8] mb-1.5"
+            >
+              Category
+            </label>
+            <select
+              id="cv-contact-category"
+              name="category"
+              value={formData.category}
+              onChange={handleChange}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-white/12 bg-[#04070b] text-sm text-white focus:outline-none focus:border-[#38bdf8]"
+            >
+              {FEEDBACK_CATEGORIES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -137,6 +216,7 @@ export default function ContactBand({ open, onClose }) {
               value={formData.message}
               onChange={handleChange}
               required
+              maxLength={4000}
               placeholder="Share a question or team workflow..."
               className="w-full px-3.5 py-2.5 rounded-xl border border-white/12 bg-[#04070b] text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#38bdf8] resize-none"
             />
@@ -153,7 +233,7 @@ export default function ContactBand({ open, onClose }) {
 
             {status === "success" && (
               <p role="status" className="text-xs font-medium text-emerald-400">
-                Message received cleanly. Thank you.
+                Feedback saved{submittedId ? ` (${submittedId})` : ""}. Thank you.
               </p>
             )}
             {status === "error" && (

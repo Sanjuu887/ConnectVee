@@ -189,6 +189,10 @@ const Dashboard = () => {
   const [meetingName, setMeetingName] = useState("");
   const [showProfile, setShowProfile] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [readNotificationIds, setReadNotificationIds] = useState([]);
+  const [loadingNotifReads, setLoadingNotifReads] = useState(false);
+  const [notifReadError, setNotifReadError] = useState("");
+  const [markingNotif, setMarkingNotif] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [copiedRoomId, setCopiedRoomId] = useState("");
   const [scheduledMeetings, setScheduledMeetings] = useState([]);
@@ -896,11 +900,77 @@ const Dashboard = () => {
           : "ConnectVee · Dashboard";
   }, [activeNav]);
 
+  const fetchNotificationReads = useCallback(async () => {
+    if (!currentUser || !currentUser.emailVerified || !tokenReady) return;
+    setLoadingNotifReads(true);
+    setNotifReadError("");
+    try {
+      const res = await fetchWithAuth(buildBackendUrl("/notifications/reads"));
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Could not load notifications (${res.status})`);
+      }
+      const data = await res.json();
+      setReadNotificationIds(Array.isArray(data.read_ids) ? data.read_ids : []);
+    } catch (err) {
+      setNotifReadError(
+        formatServiceError(
+          err,
+          "Could not sync notification read state.",
+          "Backend unreachable — notification read state may be stale.",
+        ),
+      );
+    } finally {
+      setLoadingNotifReads(false);
+    }
+  }, [currentUser, tokenReady, fetchWithAuth]);
+
+  const markNotificationsRead = useCallback(
+    async (ids, { markAll = false } = {}) => {
+      const cleanIds = [...new Set((ids || []).filter((id) => typeof id === "string" && id.trim()))];
+      if (!cleanIds.length || !currentUser || !tokenReady) return;
+      const previous = readNotificationIds;
+      const merged = [...new Set([...previous, ...cleanIds])];
+      setReadNotificationIds(merged);
+      setNotifReadError("");
+      setMarkingNotif(true);
+      try {
+        const endpoint = markAll ? "/notifications/read-all" : "/notifications/read";
+        const res = await fetchWithAuth(buildBackendUrl(endpoint), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notification_ids: cleanIds }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.detail || "Could not update notification status.");
+        }
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data.read_ids)) {
+          setReadNotificationIds(data.read_ids);
+        }
+      } catch (err) {
+        setReadNotificationIds(previous);
+        setNotifReadError(
+          formatServiceError(
+            err,
+            "Could not save notification read state.",
+            "Could not reach server to save notification state.",
+          ),
+        );
+      } finally {
+        setMarkingNotif(false);
+      }
+    },
+    [currentUser, tokenReady, readNotificationIds, fetchWithAuth],
+  );
+
   useEffect(() => {
     if (authLoading || !tokenReady || !currentUser?.emailVerified) return;
     fetchScheduledMeetings();
     fetchRecentMeetings();
-  }, [authLoading, tokenReady, currentUser, fetchScheduledMeetings, fetchRecentMeetings]);
+    fetchNotificationReads();
+  }, [authLoading, tokenReady, currentUser, fetchScheduledMeetings, fetchRecentMeetings, fetchNotificationReads]);
 
   useEffect(() => {
     if (!showDeviceModal) {
@@ -1280,7 +1350,9 @@ const Dashboard = () => {
     } catch { /* best-effort lock on signout */ }
     await logout();
     localStorage.removeItem("connectvee_user");
-    navigate("/signin");
+    setReadNotificationIds([]);
+    setShowNotifications(false);
+    navigate("/", { replace: true });
   };
 
   const handleSaveDisplayName = async (e) => {
@@ -1399,7 +1471,7 @@ const Dashboard = () => {
     setActivityConfirm(null);
   };
 
-  const notificationItems = [
+  const rawNotificationItems = [
     ...(currentUser && !currentUser.emailVerified
       ? [
           {
@@ -1409,12 +1481,25 @@ const Dashboard = () => {
           },
         ]
       : []),
-    ...scheduledMeetings.slice(0, 3).map((s) => ({
+    ...scheduledMeetings.slice(0, 6).map((s) => ({
       id: `sched-${s.id}`,
       title: `Scheduled: ${s.title}`,
       detail: `${formatDateOnly(s.dateTime)} · ${formatTimeOnly(s.dateTime)} · ${s.roomId}`,
     })),
   ];
+  const seenNotifItemIds = new Set();
+  const readNotifSet = new Set(readNotificationIds);
+  const notificationItems = rawNotificationItems
+    .filter((item) => {
+      if (!item?.id || seenNotifItemIds.has(item.id)) return false;
+      seenNotifItemIds.add(item.id);
+      return true;
+    })
+    .map((item) => ({
+      ...item,
+      isRead: readNotifSet.has(item.id),
+    }));
+  const unreadNotificationsCount = notificationItems.filter((n) => !n.isRead).length;
 
   const seenMeetingSet = new Set(seenMeetingIds);
   const unreadMeetingsCount =
@@ -1533,9 +1618,13 @@ const Dashboard = () => {
       <div className="h-16 px-4 flex items-center justify-between border-b border-[var(--dash-border)] shrink-0">
         <button
           type="button"
-          onClick={() => navigate("/")}
+          onClick={() => {
+            setActiveNav("overview");
+            setMobileSidebarOpen(false);
+            navigate("/dashboard");
+          }}
           className="cursor-pointer bg-transparent border-0 p-0 flex items-center"
-          aria-label="ConnectVee Home"
+          aria-label="ConnectVee Dashboard"
         >
           {collapsed ? (
             <span
@@ -1696,12 +1785,18 @@ const Dashboard = () => {
               <button
                 type="button"
                 onClick={() => setShowNotifications((p) => !p)}
-                aria-label="Notifications"
+                aria-label={
+                  unreadNotificationsCount > 0
+                    ? `Notifications (${unreadNotificationsCount} unread)`
+                    : "Notifications"
+                }
                 className="relative w-9 h-9 rounded-full border border-[var(--dash-border)] bg-[var(--dash-surface)] hover:bg-[var(--dash-surface-hover)] text-[var(--dash-muted)] hover:text-[var(--dash-ink)] flex items-center justify-center cursor-pointer transition-colors"
               >
                 <LuBell className="w-4 h-4" />
-                {notificationItems.length > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--dash-accent)]" />
+                {unreadNotificationsCount > 0 && (
+                  <span className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--dash-accent)] cv-dash-mono text-[9px] font-bold flex items-center justify-center leading-none ${isLight ? "text-white" : "text-[#04070b]"}`}>
+                    {unreadNotificationsCount > 9 ? "9+" : unreadNotificationsCount}
+                  </span>
                 )}
               </button>
 
@@ -1710,28 +1805,79 @@ const Dashboard = () => {
                   className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] p-4 z-50 space-y-3"
                   style={{ boxShadow: "var(--dash-shadow-lg)" }}
                 >
-                  <div className="flex items-center justify-between pb-2.5 border-b border-[var(--dash-border)]">
-                    <span className="cv-dash-mono text-[10.5px] uppercase tracking-[0.1em] font-semibold">
-                      Notifications
-                    </span>
-                    <span className="cv-dash-mono text-[10px] px-2 py-0.5 rounded-full bg-[var(--dash-surface-subtle)] text-[var(--dash-muted)]">
-                      {notificationItems.length}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--dash-border)]">
+                    <div className="flex items-center gap-2">
+                      <span className="cv-dash-mono text-[10.5px] uppercase tracking-[0.1em] font-semibold">
+                        Notifications
+                      </span>
+                      <span className="cv-dash-mono text-[10px] px-2 py-0.5 rounded-full bg-[var(--dash-surface-subtle)] text-[var(--dash-muted)]">
+                        {unreadNotificationsCount} unread
+                      </span>
+                    </div>
+                    {unreadNotificationsCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={markingNotif}
+                        onClick={() =>
+                          void markNotificationsRead(
+                            notificationItems.filter((n) => !n.isRead).map((n) => n.id),
+                            { markAll: true },
+                          )
+                        }
+                        className="text-[10.5px] font-medium text-[var(--dash-accent)] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Mark all read
+                      </button>
+                    )}
                   </div>
-                  {notificationItems.length === 0 ? (
+                  {notifReadError && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-400">
+                      <span className="truncate">{notifReadError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void fetchNotificationReads()}
+                        className="underline shrink-0 cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {loadingNotifReads && notificationItems.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-[var(--dash-muted)]">
+                      Loading notifications...
+                    </p>
+                  ) : notificationItems.length === 0 ? (
                     <p className="py-5 text-center text-xs text-[var(--dash-muted)]">
                       You have no new notifications.
                     </p>
                   ) : (
-                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                    <div className="space-y-2 max-h-64 overflow-y-auto cv-dash-scroll">
                       {notificationItems.map((n) => (
-                        <div
+                        <button
                           key={n.id}
-                          className="rounded-xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] p-3"
+                          type="button"
+                          onClick={() => {
+                            if (!n.isRead) void markNotificationsRead([n.id]);
+                          }}
+                          className={`w-full text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+                            n.isRead
+                              ? "border-[var(--dash-border)] bg-transparent opacity-65 hover:opacity-90"
+                              : "border-[var(--dash-border-strong)] bg-[var(--dash-accent-soft)] hover:bg-[var(--dash-surface-hover)]"
+                          }`}
                         >
-                          <div className="text-xs font-semibold text-[var(--dash-ink)]">{n.title}</div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[var(--dash-ink)] truncate">
+                              {n.title}
+                            </span>
+                            {!n.isRead && (
+                              <span
+                                aria-label="Unread"
+                                className="w-2 h-2 rounded-full bg-[var(--dash-accent)] shrink-0"
+                              />
+                            )}
+                          </div>
                           <div className="text-[11px] text-[var(--dash-muted)] mt-0.5">{n.detail}</div>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}

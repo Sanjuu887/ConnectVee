@@ -45,7 +45,7 @@ export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS) {
       {
         kind: "sweep",
         startOffsetSec: 0.12 * scale,
-        peakGain: 0.088,
+        peakGain: 0.145,
         baseFreq: 210,
         peakFreq: 352,
         endFreq: 264,
@@ -54,7 +54,7 @@ export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS) {
       {
         kind: "sweep",
         startOffsetSec: 1.38 * scale,
-        peakGain: 0.095,
+        peakGain: 0.16,
         baseFreq: 246,
         peakFreq: 440,
         endFreq: 330,
@@ -63,7 +63,7 @@ export function computeIntroSoundSchedule(holdMs = DEFAULT_SPLASH_HOLD_MS) {
       {
         kind: "resolve",
         startOffsetSec: 2.95 * scale,
-        peakGain: 0.064,
+        peakGain: 0.11,
         baseFreq: 330,
         peakFreq: 528,
         endFreq: 495,
@@ -119,7 +119,7 @@ export function playConnectVeeIntroSound({
     ctx = null;
   };
 
-  const scheduleCue = (activeCtx, cue) => {
+  const scheduleCue = (activeCtx, destinationNode, cue) => {
     const t0 = activeCtx.currentTime + cue.startOffsetSec;
     const tPeak = t0 + cue.durationSec * (cue.kind === "resolve" ? 0.24 : 0.4);
     const tEnd = t0 + cue.durationSec;
@@ -142,23 +142,23 @@ export function playConnectVeeIntroSound({
     oscHarmonic.frequency.exponentialRampToValueAtTime(cue.endFreq * harmonicRatio, tEnd);
 
     filter.type = cue.kind === "resolve" ? "lowpass" : "bandpass";
-    filter.Q.setValueAtTime(cue.kind === "resolve" ? 1.1 : 2.1, t0);
+    filter.Q.setValueAtTime(cue.kind === "resolve" ? 1.1 : 1.85, t0);
     filter.frequency.setValueAtTime(cue.baseFreq * 2.6, t0);
     filter.frequency.exponentialRampToValueAtTime(cue.peakFreq * 3.1, tPeak);
     filter.frequency.exponentialRampToValueAtTime(cue.endFreq * 2.0, tEnd);
 
-    harmonicGain.gain.setValueAtTime(cue.kind === "resolve" ? 0.18 : 0.24, t0);
+    harmonicGain.gain.setValueAtTime(cue.kind === "resolve" ? 0.2 : 0.26, t0);
 
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(cue.peakGain, t0 + (cue.kind === "resolve" ? 0.16 : 0.22));
-    gain.gain.exponentialRampToValueAtTime(cue.peakGain * 0.6, tPeak + 0.18);
+    gain.gain.exponentialRampToValueAtTime(cue.peakGain, t0 + (cue.kind === "resolve" ? 0.18 : 0.24));
+    gain.gain.exponentialRampToValueAtTime(cue.peakGain * 0.62, tPeak + 0.18);
     gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
 
     oscMain.connect(filter);
     oscHarmonic.connect(harmonicGain);
     harmonicGain.connect(filter);
     filter.connect(gain);
-    gain.connect(activeCtx.destination);
+    gain.connect(destinationNode);
 
     oscMain.start(t0);
     oscHarmonic.start(t0);
@@ -170,8 +170,20 @@ export function playConnectVeeIntroSound({
     if (closed || scheduled || !ctx || ctx.state !== "running") return false;
     scheduled = true;
     const { cues, totalCloseMs } = computeIntroSoundSchedule(holdMs);
+    // Gentle soft limiter keeps the slightly lifted level smooth and never harsh/clipping.
+    let outputNode = ctx.destination;
+    if (typeof ctx.createDynamicsCompressor === "function") {
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.setValueAtTime(-16, ctx.currentTime);
+      comp.knee.setValueAtTime(18, ctx.currentTime);
+      comp.ratio.setValueAtTime(3.2, ctx.currentTime);
+      comp.attack.setValueAtTime(0.02, ctx.currentTime);
+      comp.release.setValueAtTime(0.22, ctx.currentTime);
+      comp.connect(ctx.destination);
+      outputNode = comp;
+    }
     for (const cue of cues) {
-      scheduleCue(ctx, cue);
+      scheduleCue(ctx, outputNode, cue);
     }
     onStateChange?.("playing");
     autoCloseTimer = window.setTimeout(() => {

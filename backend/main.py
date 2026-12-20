@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import Depends, HTTPException, Request, Form
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -59,7 +60,11 @@ from config import (
     LOCKER_MEDIA_TICKET_TTL_SECONDS,
     UPLOAD_FOLDER,
 )
+from models.platform_store import platform_store
+from routes.admin import bootstrap_admin_from_env, router as admin_router
+from routes.feedback import router as feedback_router
 from routes.inclusive import ASSETS as INCLUSIVE_TRACKER, router as inclusive_router
+from routes.notifications import router as notifications_router
 from routes.rooms import active_rooms, router as rooms_router
 from services.recording_consent import invalidate_recording, publish_recording_state, require_recording_grant
 
@@ -214,7 +219,17 @@ def _generate_summary_background(meeting_id: int, client_transcript: str, video_
     except Exception as e:
         print(f"[Summarize] Error for meeting {meeting_id}: {e}")
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    platform_store.init()
+    bootstrap_admin_from_env()
+    try:
+        yield
+    finally:
+        platform_store.close()
+
+
+app = FastAPI(lifespan=lifespan)
 
 from fastapi.staticfiles import StaticFiles
 
@@ -274,6 +289,9 @@ app.add_middleware(
 
 app.include_router(rooms_router)
 app.include_router(inclusive_router)
+app.include_router(feedback_router)
+app.include_router(admin_router)
+app.include_router(notifications_router)
 app.mount("/inclusive/tracker", StaticFiles(directory=INCLUSIVE_TRACKER), name="inclusive-tracker")
 
 
@@ -900,8 +918,14 @@ async def health_check():
     try:
         conn.execute("SELECT 1").fetchone()
     except Exception:
-        return JSONResponse(status_code=503, content={"status": "unhealthy"})
-    return {"status": "healthy"}
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "legacy_db": "error"})
+    platform_ok = platform_store.ping()
+    if not platform_ok:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unhealthy", "platform_db": platform_store.engine},
+        )
+    return {"status": "healthy", "platform_db": platform_store.engine}
 
 
 # ========================

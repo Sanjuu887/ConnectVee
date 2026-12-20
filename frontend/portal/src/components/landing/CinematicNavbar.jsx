@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { LuArrowUpRight, LuMenu, LuMoon, LuSun, LuX } from "react-icons/lu";
 import { useTheme } from "../../context/ThemeContext";
 import { useAuth } from "../../context/AuthContext";
+import { hasStoredAdminSession } from "../../utils/adminAuth";
 
 const NAV_ITEMS = [
   { label: "ABOUT", href: "#about" },
@@ -47,6 +48,8 @@ export default function CinematicNavbar({ onAnchorClick }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [overDarkSection, setOverDarkSection] = useState(false);
   const isVerifiedUser = Boolean(currentUser?.emailVerified);
+  const isAdminLoggedIn = hasStoredAdminSession();
+  const brandHref = isAdminLoggedIn ? "/admin" : isVerifiedUser ? "/dashboard" : "#hero";
 
   const isDarkSurface = theme === "dark" || overDarkSection;
 
@@ -78,14 +81,24 @@ export default function CinematicNavbar({ onAnchorClick }) {
     <header className="cv-nav-shell">
       <div className={`cv-nav-pill ${isDarkSurface ? "is-dark-surface" : ""}`}>
         {/* LEFT: ConnectVee logo mark + wordmark */}
-        <a
-          href="#hero"
-          onClick={(e) => handleLinkClick(e, "#hero")}
-          className="shrink-0 no-underline focus:outline-none"
-          aria-label="ConnectVee Home"
-        >
-          <ConnectVeeEmblem darkSurface={isDarkSurface} size={32} />
-        </a>
+        {isAdminLoggedIn || isVerifiedUser ? (
+          <Link
+            to={brandHref}
+            className="shrink-0 no-underline focus:outline-none"
+            aria-label={isAdminLoggedIn ? "ConnectVee Admin Dashboard" : "ConnectVee Dashboard"}
+          >
+            <ConnectVeeEmblem darkSurface={isDarkSurface} size={32} />
+          </Link>
+        ) : (
+          <a
+            href="#hero"
+            onClick={(e) => handleLinkClick(e, "#hero")}
+            className="shrink-0 no-underline focus:outline-none"
+            aria-label="ConnectVee Home"
+          >
+            <ConnectVeeEmblem darkSurface={isDarkSurface} size={32} />
+          </a>
+        )}
 
         {/* CENTER: Navigation Links */}
         <nav aria-label="Primary" className="hidden lg:flex items-center gap-5 xl:gap-6">
@@ -117,14 +130,17 @@ export default function CinematicNavbar({ onAnchorClick }) {
             {theme === "light" ? <LuMoon className="w-4 h-4" /> : <LuSun className="w-4 h-4" />}
           </button>
 
-          {!isVerifiedUser && (
+          {!isVerifiedUser && !isAdminLoggedIn && (
             <Link to="/signup" className="hidden sm:inline-block cv-nav-link px-2.5">
               SIGN UP
             </Link>
           )}
 
-          <Link to={isVerifiedUser ? "/dashboard" : "/signin"} className="cv-cta-pill">
-            <span>{isVerifiedUser ? "DASHBOARD" : "SIGN IN"}</span>
+          <Link
+            to={isAdminLoggedIn ? "/admin" : isVerifiedUser ? "/dashboard" : "/signin"}
+            className="cv-cta-pill"
+          >
+            <span>{isAdminLoggedIn ? "ADMIN" : isVerifiedUser ? "DASHBOARD" : "SIGN IN"}</span>
             <span className="cv-cta-badge" aria-hidden="true">
               <LuArrowUpRight className="w-3.5 h-3.5" strokeWidth={2.4} />
             </span>

@@ -125,6 +125,75 @@ with conn:
     """)
     if "password_hash" not in {column[1] for column in conn.execute("PRAGMA table_info(locker_states)")}:
         conn.execute("ALTER TABLE locker_states ADD COLUMN password_hash TEXT")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feedback (
+            feedback_id TEXT PRIMARY KEY,
+            idempotency_key TEXT UNIQUE,
+            user_uid TEXT,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'general',
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'new',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_category ON feedback(category, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feedback_notes (
+            note_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_id TEXT NOT NULL REFERENCES feedback(feedback_id) ON DELETE CASCADE,
+            admin_email TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_notes_fid ON feedback_notes(feedback_id, created_at ASC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feedback_replies (
+            reply_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feedback_id TEXT NOT NULL REFERENCES feedback(feedback_id) ON DELETE CASCADE,
+            admin_email TEXT NOT NULL,
+            message TEXT NOT NULL,
+            delivery_status TEXT NOT NULL DEFAULT 'recorded',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_replies_fid ON feedback_replies(feedback_id, created_at ASC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS admin_users (
+            admin_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'admin',
+            disabled BOOLEAN NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+            token_hash TEXT PRIMARY KEY,
+            admin_id INTEGER NOT NULL REFERENCES admin_users(admin_id) ON DELETE CASCADE,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            expires_at REAL NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_admin_sessions_exp ON admin_sessions(expires_at)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS notification_reads (
+            user_uid TEXT NOT NULL,
+            notification_id TEXT NOT NULL,
+            read_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_uid, notification_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notification_reads_uid ON notification_reads(user_uid, read_at DESC)")
 
 
 LOCKER_PASSWORD_MIN_LEN = 6
