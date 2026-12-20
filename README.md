@@ -4,7 +4,7 @@
 
 ConnectVee is an AI-powered, inclusive video conferencing platform that brings online meetings, sign-language communication, AI assistance, and real-time collaboration into one place. It helps Deaf, hard-of-hearing, and hearing participants communicate and collaborate naturally inside the same meeting room.
 
-**Live Demo:** [https://connectvee-portal.vercel.app/](https://connectvee-portal.vercel.app/)
+**Live Demo:** [https://connectvee.vercel.app/](https://connectvee.vercel.app/)
 
 ---
 
@@ -344,7 +344,7 @@ npm run dev
 
 | Service | Platform | Service Name | Production URL |
 | --- | --- | --- | --- |
-| **Portal** | Vercel | `connectvee-portal` | `https://connectvee-portal.vercel.app` |
+| **Portal** | Vercel | `connectvee-portal` | `https://connectvee.vercel.app` |
 | **Meeting** | Vercel | `connectvee-meeting` | `https://connectvee-meeting.vercel.app` |
 | **Collaboration** | Vercel | `connect-vee` | `https://connect-vee.vercel.app` |
 | **Main Backend** | Render | `connectvee-backend` | `https://connectvee-backend.onrender.com` |
