@@ -42,6 +42,19 @@ function readUrlTheme() {
   }
 }
 
+function clearUrlThemeParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("theme")) return;
+    url.searchParams.delete("theme");
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = url.pathname + (nextSearch ? `?${nextSearch}` : "") + url.hash;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore history errors
+  }
+}
+
 export function getSavedTheme(pageKey = "") {
   const storage = typeof localStorage !== "undefined" ? localStorage : null;
   const key = pageKey || (typeof window !== "undefined" ? getPageKeyForPortalPath(window.location.pathname) : "landing");
@@ -130,6 +143,7 @@ export function ThemeProvider({ children }) {
   const setTheme = useCallback(
     (next) => {
       startThemeTransition();
+      clearUrlThemeParam();
       setGlobalThemeState((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
         const normalized = normalizeTheme(resolved) || DEFAULT_THEME;
@@ -142,6 +156,7 @@ export function ThemeProvider({ children }) {
 
   const toggleTheme = useCallback(() => {
     startThemeTransition();
+    clearUrlThemeParam();
     const nextTheme = theme === "dark" ? "light" : "dark";
     if (pageThemes[activePageKey]) {
       setPageThemesState((prev) => {
@@ -158,6 +173,7 @@ export function ThemeProvider({ children }) {
   const setPageTheme = useCallback(
     (pageKey, nextValue) => {
       startThemeTransition();
+      clearUrlThemeParam();
       setPageThemesState((prev) => {
         const updated = { ...prev };
         const normalized = normalizeTheme(nextValue);
@@ -175,6 +191,7 @@ export function ThemeProvider({ children }) {
 
   const resetPageThemes = useCallback(() => {
     startThemeTransition();
+    clearUrlThemeParam();
     setPageThemesState({});
     persistPageThemes({});
   }, [startThemeTransition, persistPageThemes]);

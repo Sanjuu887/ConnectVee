@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_SPLASH_HOLD_MS,
   INTRO_SOUND_KEY,
+  computeIntroSoundSchedule,
   isIntroSoundEnabled,
   setIntroSoundEnabled,
   shouldPlayIntroSound,
@@ -31,4 +33,18 @@ test("shouldPlayIntroSound respects mute preference, reduced motion, and AudioCo
   assert.equal(shouldPlayIntroSound({ enabled: false, reducedMotion: false, hasAudioContext: true }), false);
   assert.equal(shouldPlayIntroSound({ enabled: true, reducedMotion: true, hasAudioContext: true }), false);
   assert.equal(shouldPlayIntroSound({ enabled: true, reducedMotion: false, hasAudioContext: false }), false);
+});
+
+test("computeIntroSoundSchedule synchronizes subtle cues across the extended splash hold", () => {
+  const schedule = computeIntroSoundSchedule(DEFAULT_SPLASH_HOLD_MS);
+  assert.equal(DEFAULT_SPLASH_HOLD_MS, 4350);
+  assert.equal(schedule.cues.length, 3);
+  assert.ok(schedule.cues[0].startOffsetSec < schedule.cues[1].startOffsetSec);
+  assert.ok(schedule.cues[1].startOffsetSec < schedule.cues[2].startOffsetSec);
+  assert.equal(schedule.cues[2].kind, "resolve");
+  for (const cue of schedule.cues) {
+    assert.ok(cue.peakGain > 0 && cue.peakGain <= 0.12, "intro cues must remain subtle");
+  }
+  const lastEndMs = (schedule.cues[2].startOffsetSec + schedule.cues[2].durationSec) * 1000;
+  assert.ok(lastEndMs <= schedule.totalCloseMs, "AudioContext stays open through the resolve cue");
 });

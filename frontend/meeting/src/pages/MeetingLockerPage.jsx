@@ -73,7 +73,7 @@ export default function MeetingLockerPage() {
   const profileRef = useRef(null);
 
   const signInUrl = `${LOGIN_APP_URL}/signin?redirect=locker&theme=${encodeURIComponent(theme)}`;
-  const dashboardUrl = `${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`;
+  const dashboardUrl = `${LOGIN_APP_URL}/dashboard`;
 
   // Read user display metadata from query params (cross-origin from portal) or local storage
   const [user] = useState(() => {

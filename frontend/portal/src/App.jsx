@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -171,13 +171,16 @@ function RouteTitleManager() {
   const location = useLocation();
   const { syncRouteTheme } = useTheme();
 
+  useLayoutEffect(() => {
+    syncRouteTheme(location.pathname);
+  }, [location.pathname, syncRouteTheme]);
+
   useEffect(() => {
     const title = PORTAL_TITLES[location.pathname];
     if (title) {
       document.title = title;
     }
-    syncRouteTheme(location.pathname);
-  }, [location.pathname, syncRouteTheme]);
+  }, [location.pathname]);
 
   return null;
 }

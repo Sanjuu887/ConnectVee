@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 const THEME_KEY = "connectvee_theme";
 const PAGE_THEMES_KEY = "connectvee_page_themes";
@@ -11,27 +12,69 @@ const ThemeContext = createContext({
   toggleTheme: () => {},
 });
 
-function getCurrentPageKey() {
-  if (typeof window === "undefined") return "meeting";
-  const path = window.location.pathname.toLowerCase();
+function normalizeTheme(value) {
+  return value === "light" || value === "dark" ? value : null;
+}
+
+function getPageKeyForPath(pathname = "") {
+  const path = String(pathname || "").toLowerCase();
   if (path.startsWith("/locker") || path.startsWith("/meeting/")) return "locker";
   return "meeting";
 }
 
-export function getSavedTheme() {
+function getCurrentPageKey() {
+  if (typeof window === "undefined") return "meeting";
+  return getPageKeyForPath(window.location.pathname);
+}
+
+function readPageThemes() {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get("theme");
-    if (fromUrl === "light" || fromUrl === "dark") {
+    const parsed = JSON.parse(localStorage.getItem(PAGE_THEMES_KEY) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistPageTheme(pageKey, theme) {
+  try {
+    const current = readPageThemes();
+    localStorage.setItem(PAGE_THEMES_KEY, JSON.stringify({ ...current, [pageKey]: theme }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearUrlThemeParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("theme")) return;
+    url.searchParams.delete("theme");
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = url.pathname + (nextSearch ? `?${nextSearch}` : "") + url.hash;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  } catch {
+    // Ignore history errors
+  }
+}
+
+export function getSavedTheme(pathnameOverride = null) {
+  try {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    const params = new URLSearchParams(search);
+    const fromUrl = normalizeTheme(params.get("theme"));
+    const pageKey = pathnameOverride !== null ? getPageKeyForPath(pathnameOverride) : getCurrentPageKey();
+    if (fromUrl) {
+      persistPageTheme(pageKey, fromUrl);
       return fromUrl;
     }
-    const pageKey = getCurrentPageKey();
-    const pageThemes = JSON.parse(localStorage.getItem(PAGE_THEMES_KEY) || "{}");
-    const pageTheme = pageThemes?.[pageKey];
-    if (pageTheme === "light" || pageTheme === "dark") return pageTheme;
 
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
+    const pageThemes = readPageThemes();
+    const pageTheme = normalizeTheme(pageThemes?.[pageKey]);
+    if (pageTheme) return pageTheme;
+
+    const saved = normalizeTheme(localStorage.getItem(THEME_KEY));
+    if (saved) return saved;
   } catch {
     // Ignore storage errors
   }
@@ -49,8 +92,10 @@ function applyThemeToDom(theme) {
 applyThemeToDom(getSavedTheme());
 
 export function ThemeProvider({ children }) {
-  const [theme, setThemeState] = useState(getSavedTheme);
+  const location = useLocation();
+  const [theme, setThemeState] = useState(() => getSavedTheme(location.pathname));
   const transitionTimerRef = useRef(0);
+  const pageKeyRef = useRef(getPageKeyForPath(location.pathname));
 
   const startThemeTransition = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -66,6 +111,30 @@ export function ThemeProvider({ children }) {
       transitionTimerRef.current = 0;
     }, 360);
   }, []);
+
+  // Re-resolve independent page theme whenever route changes (e.g. /join -> /locker)
+  useEffect(() => {
+    const nextPageKey = getPageKeyForPath(location.pathname);
+    pageKeyRef.current = nextPageKey;
+    const params = new URLSearchParams(location.search);
+    const fromUrl = normalizeTheme(params.get("theme"));
+    if (fromUrl) {
+      persistPageTheme(nextPageKey, fromUrl);
+      setThemeState(fromUrl);
+      return;
+    }
+    const pageThemes = readPageThemes();
+    const pageTheme = normalizeTheme(pageThemes?.[nextPageKey]);
+    const fallbackGlobal = (() => {
+      try {
+        return normalizeTheme(localStorage.getItem(THEME_KEY));
+      } catch {
+        return null;
+      }
+    })();
+    const resolved = pageTheme || fallbackGlobal || DEFAULT_THEME;
+    setThemeState((prev) => (prev === resolved ? prev : resolved));
+  }, [location.pathname, location.search]);
 
   useLayoutEffect(() => {
     applyThemeToDom(theme);
@@ -83,16 +152,11 @@ export function ThemeProvider({ children }) {
   const setTheme = useCallback(
     (next) => {
       startThemeTransition();
+      clearUrlThemeParam();
       setThemeState((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
         const normalized = resolved === "light" ? "light" : "dark";
-        try {
-          const pageKey = getCurrentPageKey();
-          const pageThemes = JSON.parse(localStorage.getItem(PAGE_THEMES_KEY) || "{}");
-          localStorage.setItem(PAGE_THEMES_KEY, JSON.stringify({ ...pageThemes, [pageKey]: normalized }));
-        } catch {
-          // Ignore storage errors
-        }
+        persistPageTheme(pageKeyRef.current, normalized);
         return normalized;
       });
     },

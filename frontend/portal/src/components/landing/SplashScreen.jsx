@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LuVolume2, LuVolumeX } from "react-icons/lu";
 import { useTheme } from "../../context/ThemeContext";
 import {
+  DEFAULT_SPLASH_HOLD_MS,
   isIntroSoundEnabled,
   playConnectVeeIntroSound,
   setIntroSoundEnabled,
@@ -9,8 +10,8 @@ import {
 import { getInfinityElapsedSec } from "./infinitySync";
 import "../../styles/splash.css";
 
-const SPLASH_HOLD_MS = 2850;
-const SPLASH_EXIT_MS = 750;
+const SPLASH_HOLD_MS = DEFAULT_SPLASH_HOLD_MS;
+const SPLASH_EXIT_MS = 1150;
 
 const PARTICLES = [
   { left: "24%", top: "30%", size: 3, dur: "3.1s", delay: "0.0s", dx: "-10px", dy: "-28px", opacity: 0.55 },
@@ -37,41 +38,106 @@ export default function SplashScreen({ onStartExit, onComplete }) {
   const exitingRef = useRef(false);
   const [exiting, setExiting] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => isIntroSoundEnabled());
+  const [soundBlocked, setSoundBlocked] = useState(false);
+  const soundEnabledRef = useRef(soundEnabled);
   const soundCleanupRef = useRef(null);
+  const soundButtonRef = useRef(null);
   const [mountElapsed] = useState(() => getInfinityElapsedSec());
 
   useEffect(() => {
-    soundCleanupRef.current = playConnectVeeIntroSound();
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let gestureListenerAttached = false;
+
+    const removeGestureListeners = () => {
+      if (!gestureListenerAttached) return;
+      gestureListenerAttached = false;
+      window.removeEventListener("pointerdown", onFirstGesture);
+      window.removeEventListener("keydown", onFirstGesture);
+    };
+
+    const startSound = (fromUserGesture = false) => {
+      soundCleanupRef.current?.();
+      soundCleanupRef.current = playConnectVeeIntroSound({
+        holdMs: SPLASH_HOLD_MS,
+        fromUserGesture,
+        onStateChange: (state) => {
+          if (cancelled) return;
+          if (state === "blocked") {
+            setSoundBlocked(true);
+            if (!fromUserGesture && !gestureListenerAttached && !exitingRef.current && soundEnabledRef.current) {
+              gestureListenerAttached = true;
+              window.addEventListener("pointerdown", onFirstGesture, { passive: true });
+              window.addEventListener("keydown", onFirstGesture, { passive: true });
+            }
+          } else if (state === "playing") {
+            setSoundBlocked(false);
+            removeGestureListeners();
+          } else if (state === "skipped" || state === "stopped") {
+            removeGestureListeners();
+          }
+        },
+      });
+    };
+
+    const onFirstGesture = (event) => {
+      if (cancelled || exitingRef.current || !soundEnabledRef.current) {
+        removeGestureListeners();
+        return;
+      }
+      if (soundButtonRef.current?.contains(event.target)) {
+        // Sound toggle button handles its own click cleanly.
+        removeGestureListeners();
+        return;
+      }
+      removeGestureListeners();
+      startSound(true);
+    };
+
+    startSound(false);
+
     return () => {
+      cancelled = true;
+      removeGestureListeners();
       soundCleanupRef.current?.();
       soundCleanupRef.current = null;
     };
   }, []);
 
-  const handleToggleSound = () => {
-    setSoundEnabled((prev) => {
-      const next = !prev;
-      setIntroSoundEnabled(next);
-      if (!next) {
-        soundCleanupRef.current?.();
-        soundCleanupRef.current = null;
-      } else {
-        soundCleanupRef.current?.();
-        soundCleanupRef.current = playConnectVeeIntroSound();
-      }
-      return next;
-    });
+  const handleToggleSound = (event) => {
+    event.stopPropagation();
+    const next = !soundEnabled;
+    soundEnabledRef.current = next;
+    setSoundEnabled(next);
+    setIntroSoundEnabled(next);
+    soundCleanupRef.current?.();
+    soundCleanupRef.current = null;
+    setSoundBlocked(false);
+    if (next && !exitingRef.current) {
+      soundCleanupRef.current = playConnectVeeIntroSound({
+        holdMs: SPLASH_HOLD_MS,
+        fromUserGesture: true,
+        onStateChange: (state) => {
+          if (state === "blocked") setSoundBlocked(true);
+          else if (state === "playing") setSoundBlocked(false);
+        },
+      });
+    }
   };
 
   useEffect(() => {
     const exitTimer = setTimeout(() => {
-      // Compute live FLIP transform from splash 3D infinity logo directly into [data-cv-hero-stage]
+      // Compute live FLIP transform from splash 3D infinity logo to the static hero chamber
       const fly = flyRef.current;
       const targetStage = document.querySelector("[data-cv-hero-stage]");
+      const targetAnchor = targetStage?.parentElement || targetStage;
 
-      if (fly && targetStage) {
+      if (fly && targetStage && targetAnchor) {
         const srcRect = fly.getBoundingClientRect();
-        const dstRect = targetStage.getBoundingClientRect();
+        const dstRect = targetAnchor.getBoundingClientRect();
         if (srcRect.width > 0 && dstRect.width > 0) {
           const dx = dstRect.left + dstRect.width / 2 - (srcRect.left + srcRect.width / 2);
           const dy = dstRect.top + dstRect.height / 2 - (srcRect.top + srcRect.height / 2);
@@ -110,8 +176,8 @@ export default function SplashScreen({ onStartExit, onComplete }) {
       const nx = (e.clientX / window.innerWidth - 0.5) * 2;
       const ny = (e.clientY / window.innerHeight - 0.5) * 2;
       targetRef.current = {
-        rx: -ny * 10,
-        ry: nx * 13,
+        rx: -ny * 8,
+        ry: nx * 10,
         gx: 50 + nx * 18,
         gy: 45 + ny * 14,
       };
@@ -124,38 +190,46 @@ export default function SplashScreen({ onStartExit, onComplete }) {
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerleave", onPointerLeave);
 
+    const startedAt = performance.now();
     let rafId = 0;
     let exitDamp = 1;
 
-    const tick = () => {
+    const tick = (now) => {
       rafId = requestAnimationFrame(tick);
-      const t = getInfinityElapsedSec();
+      const elapsedMs = Math.max(0, now - startedAt);
+      const p = Math.min(1, elapsedMs / SPLASH_HOLD_MS);
+
       if (exitingRef.current) {
-        exitDamp = Math.max(0, exitDamp * 0.88);
+        exitDamp = Math.max(0, exitDamp * 0.85);
       }
 
       const cur = currentRef.current;
       const tgt = targetRef.current;
-      cur.rx += (tgt.rx - cur.rx) * 0.06;
-      cur.ry += (tgt.ry - cur.ry) * 0.06;
-      cur.gx += (tgt.gx - cur.gx) * 0.06;
-      cur.gy += (tgt.gy - cur.gy) * 0.06;
+      cur.rx += (tgt.rx - cur.rx) * 0.055;
+      cur.ry += (tgt.ry - cur.ry) * 0.055;
+      cur.gx += (tgt.gx - cur.gx) * 0.055;
+      cur.gy += (tgt.gy - cur.gy) * 0.055;
 
-      // Converge smoothly to HeroCenterpiece's exact idle phase before handoff
-      const orbitRy = Math.sin(t * 0.7) * (4.5 + 9.5 * exitDamp);
-      const orbitRx = Math.cos(t * 0.55) * (2.5 + 3.0 * exitDamp);
-      const floatY = Math.sin(t * 0.9) * 7;
+      // Smooth full 360deg sculptural rotation over the hold phase, easing naturally to 0deg
+      const rotP = Math.max(0, Math.min(1, (p - 0.06) / 0.8));
+      const easedRot = 0.5 - 0.5 * Math.cos(Math.PI * rotP);
+      const spinRy = easedRot * 360;
+      const tiltRx = Math.sin(Math.PI * rotP) * 7.5;
+      const breatheScale = 1 + Math.sin(Math.PI * rotP) * 0.045 * exitDamp;
+      const floatY = Math.sin(p * Math.PI * 2) * 5.5 * exitDamp;
 
-      stage.style.transform = `perspective(1100px) translate3d(0, ${floatY.toFixed(
+      stage.style.transform = `perspective(1200px) translate3d(0, ${floatY.toFixed(
         2,
-      )}px, 0) rotateX(${(cur.rx + orbitRx).toFixed(2)}deg) rotateY(${(
-        cur.ry + orbitRy
+      )}px, 0) scale(${breatheScale.toFixed(4)}) rotateX(${(
+        (cur.rx * exitDamp) + tiltRx * exitDamp
+      ).toFixed(2)}deg) rotateY(${(
+        spinRy + (cur.ry * exitDamp)
       ).toFixed(2)}deg)`;
       stage.style.setProperty("--cv-splash-gx", `${cur.gx.toFixed(1)}%`);
       stage.style.setProperty("--cv-splash-gy", `${cur.gy.toFixed(1)}%`);
     };
 
-    tick();
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
@@ -388,11 +462,14 @@ export default function SplashScreen({ onStartExit, onComplete }) {
 
       {/* Unobtrusive Intro Sound Toggle (only on Landing Splash) */}
       <button
+        ref={soundButtonRef}
         type="button"
         onClick={handleToggleSound}
-        aria-label={soundEnabled ? "Disable intro sound" : "Enable intro sound"}
-        title={soundEnabled ? "Disable intro sound" : "Enable intro sound"}
-        className="fixed bottom-5 right-5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md cursor-pointer transition-opacity opacity-70 hover:opacity-100"
+        aria-label={soundEnabled ? (soundBlocked ? "Tap to play intro sound" : "Disable intro sound") : "Enable intro sound"}
+        title={soundEnabled ? (soundBlocked ? "Tap to play intro sound" : "Disable intro sound") : "Enable intro sound"}
+        className={`fixed bottom-5 right-5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md cursor-pointer transition-opacity ${
+          exiting ? "opacity-0 pointer-events-none" : soundBlocked ? "opacity-95" : "opacity-75 hover:opacity-100"
+        }`}
         style={{
           background: isLight ? "rgba(255,255,255,0.75)" : "rgba(15,23,34,0.72)",
           borderColor: isLight ? "rgba(10,15,20,0.12)" : "rgba(125,211,252,0.22)",
@@ -400,7 +477,9 @@ export default function SplashScreen({ onStartExit, onComplete }) {
         }}
       >
         {soundEnabled ? <LuVolume2 className="w-3.5 h-3.5" /> : <LuVolumeX className="w-3.5 h-3.5" />}
-        <span className="hidden sm:inline">{soundEnabled ? "Sound" : "Muted"}</span>
+        <span className="hidden sm:inline">
+          {!soundEnabled ? "Muted" : soundBlocked ? "Play sound" : "Sound"}
+        </span>
       </button>
     </div>
   );

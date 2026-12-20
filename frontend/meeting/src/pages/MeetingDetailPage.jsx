@@ -501,7 +501,7 @@ export default function MeetingDetailPage() {
   };
 
   const isDark = theme === "dark";
-  const dashboardUrl = `${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`;
+  const dashboardUrl = `${LOGIN_APP_URL}/dashboard`;
 
   if (loading) {
     return (

@@ -134,7 +134,8 @@ async def create_room(request: Request):
     invited_emails = {
         e.strip().lower() for e in raw_invited if isinstance(e, str) and "@" in e
     }
-    require_auth = bool(body.get("require_auth", bool(invited_emails or scheduled_ts is not None)))
+    # Every room created through the API requires authenticated Firebase admission.
+    require_auth = True
     invite_token = None
     invite_tokens = {}
     raw_tokens = body.get("invite_tokens") if isinstance(body.get("invite_tokens"), list) else []

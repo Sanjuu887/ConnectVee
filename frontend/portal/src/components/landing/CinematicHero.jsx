@@ -14,10 +14,14 @@ export default function CinematicHero({ introStage = "done" }) {
 
   return (
     <section id="hero" className="cv-hero-stage">
-      {/* Giant Low-Opacity Watermark Behind Centerpiece (hidden during intro & transition) */}
+      {/* Giant Low-Opacity Watermark Behind Centerpiece (hidden during intro & early transition to avoid duplicate branding) */}
       <div
-        className={`cv-hero-watermark transition-all duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          isHolding || isExiting ? "opacity-0 scale-95" : "opacity-100 scale-100 delay-200"
+        className={`cv-hero-watermark transition-all duration-[1000ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isHolding
+            ? "opacity-0 scale-[0.97]"
+            : isExiting
+              ? "opacity-100 scale-100 delay-[480ms]"
+              : "opacity-100 scale-100"
         }`}
         aria-hidden="true"
       >
@@ -77,10 +81,14 @@ export default function CinematicHero({ introStage = "done" }) {
         }}
       />
 
-      {/* Centered 3D ConnectVee Infinity Centerpiece (seamless single-frame handoff at intro completion) */}
+      {/* Centered 3D ConnectVee Infinity Centerpiece (cross-fades smoothly as intro logo lands) */}
       <div
-        className={`relative z-10 flex flex-col items-center justify-center pt-2 ${
-          isHolding || isExiting ? "opacity-0" : "opacity-100"
+        className={`relative z-10 flex flex-col items-center justify-center pt-2 transition-opacity duration-[620ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isHolding
+            ? "opacity-0"
+            : isExiting
+              ? "opacity-100 delay-[380ms]"
+              : "opacity-100"
         }`}
       >
         <HeroCenterpiece />
@@ -88,11 +96,11 @@ export default function CinematicHero({ introStage = "done" }) {
 
       {/* Centered Editorial Headline & Description */}
       <div
-        className={`relative z-10 w-full max-w-[920px] mx-auto text-center space-y-4 px-2 transition-all duration-600 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`relative z-10 w-full max-w-[920px] mx-auto text-center space-y-4 px-2 transition-all duration-[850ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isHolding
             ? "opacity-0 translate-y-4"
             : isExiting
-              ? "opacity-100 translate-y-0 delay-[180ms]"
+              ? "opacity-100 translate-y-0 delay-[320ms]"
               : "opacity-100 translate-y-0"
         }`}
       >

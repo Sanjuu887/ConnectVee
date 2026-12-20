@@ -34,7 +34,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark" data-theme="dark">
+    <html lang="en" className="dark" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var p=new URLSearchParams(location.search).get("theme");var pt={};try{pt=JSON.parse(localStorage.getItem("connectvee_page_themes")||"{}")||{};}catch(e){}var g=localStorage.getItem("connectvee_theme");var t=(p==="light"||p==="dark")?p:(pt.collaboration==="light"||pt.collaboration==="dark")?pt.collaboration:(g==="light"||g==="dark")?g:"dark";var r=document.documentElement;r.dataset.theme=t;r.classList.toggle("dark",t==="dark");r.classList.toggle("light",t==="light");}catch(e){}})();`,
+          }}
+        />
+      </head>
       <body className={`${geistSans.className} antialiased`}>
         <ConvexClientProvider>
           <NuqsAdapter>

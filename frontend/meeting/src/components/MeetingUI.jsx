@@ -144,8 +144,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const { theme, toggleTheme } = useTheme();
 
   const goBackToDashboard = useCallback(() => {
-    window.location.href = `${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`;
-  }, [theme]);
+    window.location.href = `${LOGIN_APP_URL}/dashboard`;
+  }, []);
 
   const lobbyHandoff =
     location.state?.lobbyAdmitted && location.state?.roomId === authorizedRoom
@@ -2075,7 +2075,12 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   });
 
   const copyMeetingLink = useCallback(async () => {
-    const cleanInvite = `${window.location.origin}/join/${encodeURIComponent(roomId)}`;
+    const copyParams = new URLSearchParams({
+      redirect: "meeting",
+      room: roomId,
+    });
+    if (meetingName) copyParams.set("meetingName", meetingName);
+    const cleanInvite = `${LOGIN_APP_URL}/signin?${copyParams.toString()}`;
     let ok = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -2098,11 +2103,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     }
     if (ok) {
       setLinkCopied(true);
-      setMeetingNotice("Invite link copied — ready to share (guests require approval).");
+      setMeetingNotice("Invite link copied — sign-in and host approval required.");
       setTimeout(() => setLinkCopied(false), 2500);
       setTimeout(() => setMeetingNotice(""), 3500);
     }
-  }, [roomId]);
+  }, [roomId, meetingName]);
 
   const copyFullMeetingLink = useCallback(() => {
     copyMeetingLink();

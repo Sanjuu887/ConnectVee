@@ -21,11 +21,20 @@ def test_verify(token):
         return {"uid": "fixture-other", "name": "Other"}
     raise HTTPException(401, "Invalid fixture token")
 
-def fixture_host(client, name, token="fixture.host.valid"):
+def fixture_host(client, name, token="fixture.host.valid", allow_guest_fixture=True):
+    from routes.rooms import active_rooms
     headers = {"Authorization": "Bearer " + token}
-    response = client.post("/create-room", headers=headers, json={"meeting_name": name})
+    response = client.post(
+        "/create-room",
+        headers=headers,
+        json={"meeting_name": name},
+    )
     assert response.status_code == 200, response.text
     data = response.json()
+    assert data["requires_auth"] is True
+    if allow_guest_fixture:
+        # In-process test fixture only: production API unconditionally enforces require_auth=True.
+        active_rooms[data["room_id"]]["require_auth"] = False
     return data["room_id"], data["user_id"], headers
 
 def fixture_guest(client, room, host_headers, name):
@@ -440,6 +449,31 @@ def check_identity_security():
     with TestClient(app) as client, patch("routes.rooms.verify_token", side_effect=test_verify):
         assert client.post("/create-room", json={"meeting_name": "Unauth"}).status_code == 401
         assert client.post("/create-room", headers={"Authorization":"Bearer fixture.host.tampered"}, json={}).status_code == 401
+        # Production API unconditionally requires authentication even if a client sends require_auth: false
+        default_room_res = client.post(
+            "/create-room",
+            headers={"Authorization": "Bearer fixture.host.valid"},
+            json={"meeting_name": "Default Auth", "require_auth": False},
+        )
+        assert default_room_res.status_code == 200, default_room_res.text
+        default_room_id = default_room_res.json()["room_id"]
+        assert default_room_res.json()["requires_auth"] is True
+        assert client.get(f"/room/{default_room_id}").json()["requires_auth"] is True
+        assert client.post(f"/room/{default_room_id}/request-join", json={"user_name": "Anon"}).status_code == 401
+        assert client.get("/meeting-identity").status_code == 401
+        bad_invite_join = client.post(
+            f"/room/{default_room_id}/request-join",
+            headers={"Authorization": "Bearer fixture.other.valid"},
+            json={"user_name": "Other", "invite_token": "invalid-token"},
+        )
+        assert bad_invite_join.status_code == 403
+        authed_join = client.post(
+            f"/room/{default_room_id}/request-join",
+            headers={"Authorization": "Bearer fixture.other.valid"},
+            json={"user_name": "Verified Guest"},
+        )
+        assert authed_join.status_code == 200 and authed_join.json()["status"] == "pending"
+        # In-process guest-credential fixture path (not reachable over the public API)
         room, host_id, host_headers = fixture_host(client, "Secure")
         other, other_id, other_headers = fixture_host(client, "Other", "fixture.other.valid")
         join = client.post(f"/room/{room}/request-join", json={"user_id":host_id, "role":"host"}).json()

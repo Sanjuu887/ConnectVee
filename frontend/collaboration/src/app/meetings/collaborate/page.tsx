@@ -156,6 +156,14 @@ function CollaborateContent() {
     if (paramTheme === "light" || paramTheme === "dark") return paramTheme;
     if (handoff?.theme === "light" || handoff?.theme === "dark") return handoff.theme;
     if (typeof window !== "undefined") {
+      try {
+        const pageThemes = JSON.parse(window.localStorage.getItem("connectvee_page_themes") || "{}");
+        if (pageThemes?.collaboration === "light" || pageThemes?.collaboration === "dark") {
+          return pageThemes.collaboration;
+        }
+      } catch {
+        // ignore storage parse failure
+      }
       const saved = window.localStorage.getItem("connectvee_theme");
       if (saved === "light" || saved === "dark") return saved;
     }
@@ -171,9 +179,14 @@ function CollaborateContent() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.classList.toggle("light", theme === "light");
     document.documentElement.setAttribute("data-theme", theme);
     try {
-      window.localStorage.setItem("connectvee_theme", theme);
+      const current = JSON.parse(window.localStorage.getItem("connectvee_page_themes") || "{}") || {};
+      window.localStorage.setItem(
+        "connectvee_page_themes",
+        JSON.stringify({ ...current, collaboration: theme }),
+      );
     } catch {
       // ignore storage failure
     }

@@ -4,7 +4,7 @@ import { CheckCircle, XCircle, ArrowLeft, Sun, Moon } from "lucide-react";
 import { BACKEND_URL, LOGIN_APP_URL } from "../config/networkConfig";
 import { buildAudioCaptureConstraints } from "../hooks/webrtcHelpers";
 import { roomFetch, saveGuestCredential } from "../features/identity/roomSession";
-import { receiveLockerToken, getStoredLockerToken } from "../features/locker/session";
+import { receiveLockerToken, getStoredLockerToken, clearLockerSession } from "../features/locker/session";
 import { useTheme } from "../features/theme.jsx";
 import ConnectVeeLoader, { ConnectVeeEmblem } from "../components/ConnectVeeLoader";
 import PreJoinStudio from "../components/PreJoinStudio";
@@ -15,6 +15,10 @@ export default function MeetingLobby() {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === "dark";
+  const themeRef = useRef(theme);
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
 
   useEffect(() => {
     document.title = "ConnectVee · Meeting Lobby";
@@ -117,16 +121,38 @@ export default function MeetingLobby() {
           setStep("rejected");
           return;
         }
-        if (data.requires_auth && !getStoredLockerToken()) {
-          const authParams = new URLSearchParams({
-            redirect: "meeting",
-            room: roomId,
-            theme,
-          });
-          if (data.meeting_name) authParams.set("meetingName", data.meeting_name);
-          if (inviteToken) authParams.set("invite", inviteToken);
-          window.location.replace(`${LOGIN_APP_URL}/signin?${authParams.toString()}`);
-          return;
+        if (data.requires_auth) {
+          const redirectToSignIn = () => {
+            const authParams = new URLSearchParams({
+              redirect: "meeting",
+              room: roomId,
+              theme: themeRef.current,
+            });
+            if (data.meeting_name) authParams.set("meetingName", data.meeting_name);
+            if (inviteToken) authParams.set("invite", inviteToken);
+            window.location.replace(`${LOGIN_APP_URL}/signin?${authParams.toString()}`);
+          };
+          const token = getStoredLockerToken();
+          if (!token) {
+            redirectToSignIn();
+            return;
+          }
+          try {
+            const idRes = await fetch(`${BACKEND_URL}/meeting-identity`, {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: "no-store",
+            });
+            if (!active) return;
+            if (!idRes.ok) {
+              await clearLockerSession().catch(() => {});
+              redirectToSignIn();
+              return;
+            }
+          } catch {
+            if (!active) return;
+            redirectToSignIn();
+            return;
+          }
         }
         setStep("mode-select");
       } catch {
@@ -134,7 +160,7 @@ export default function MeetingLobby() {
       }
     })();
     return () => { active = false; };
-  }, [roomId, inviteToken, searchParams, theme]);
+  }, [roomId, inviteToken, searchParams]);
 
   const requestLobbyPreview = useCallback(async (audioId = selectedAudioId, videoId = selectedVideoId) => {
     if (!mediaAvailable) {
@@ -369,7 +395,7 @@ export default function MeetingLobby() {
 
   const goBack = () => {
     stopPreview();
-    window.location.href = `${LOGIN_APP_URL}/dashboard?theme=${encodeURIComponent(theme)}`;
+    window.location.href = `${LOGIN_APP_URL}/dashboard`;
   };
 
   if (step === "loading") {

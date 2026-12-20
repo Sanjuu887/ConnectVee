@@ -1010,6 +1010,7 @@ const Dashboard = () => {
         body: JSON.stringify({
           meeting_name: meetingName.trim(),
           host_name: displayName || "Host",
+          require_auth: true,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1046,12 +1047,28 @@ const Dashboard = () => {
     }
     setJoinError("");
     let roomId = trimmed;
-    if (trimmed.includes("/join/")) roomId = trimmed.split("/join/").pop().split("?")[0].split("#")[0];
-    else if (trimmed.includes("/lobby/")) roomId = trimmed.split("/lobby/").pop().split("?")[0].split("#")[0];
-    else if (trimmed.includes("room=")) {
+    let inviteParam = "";
+    let meetingNameParam = "";
+    if (trimmed.includes("/join/")) {
+      roomId = trimmed.split("/join/").pop().split("?")[0].split("#")[0];
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        inviteParam = parsed.searchParams.get("invite") || "";
+        meetingNameParam = parsed.searchParams.get("meetingName") || parsed.searchParams.get("name") || "";
+      } catch { /* ignore */ }
+    } else if (trimmed.includes("/lobby/")) {
+      roomId = trimmed.split("/lobby/").pop().split("?")[0].split("#")[0];
+      try {
+        const parsed = new URL(trimmed, window.location.origin);
+        inviteParam = parsed.searchParams.get("invite") || "";
+        meetingNameParam = parsed.searchParams.get("meetingName") || parsed.searchParams.get("name") || "";
+      } catch { /* ignore */ }
+    } else if (trimmed.includes("room=")) {
       try {
         const parsed = new URL(trimmed, window.location.origin);
         roomId = parsed.searchParams.get("room") || roomId;
+        inviteParam = parsed.searchParams.get("invite") || "";
+        meetingNameParam = parsed.searchParams.get("meetingName") || parsed.searchParams.get("name") || "";
       } catch {
         // fallback to trimmed string
       }
@@ -1064,7 +1081,8 @@ const Dashboard = () => {
 
     setIsJoining(true);
     try {
-      const res = await fetch(buildBackendUrl(`/room/${encodeURIComponent(roomId)}`));
+      const lookupQuery = inviteParam ? `?invite=${encodeURIComponent(inviteParam)}` : "";
+      const res = await fetch(buildBackendUrl(`/room/${encodeURIComponent(roomId)}${lookupQuery}`));
       if (!res.ok) {
         throw new Error(`Meeting lookup failed (${res.status}).`);
       }
@@ -1072,7 +1090,11 @@ const Dashboard = () => {
       if (data.exists) {
         setShowJoinModal(false);
         setMeetingId("");
-        await openMeetingApp(buildMeetingAppUrl(`/lobby/${encodeURIComponent(roomId)}`));
+        const lobbyParams = new URLSearchParams();
+        if (inviteParam) lobbyParams.set("invite", inviteParam);
+        if (meetingNameParam) lobbyParams.set("meetingName", meetingNameParam);
+        const lobbyQs = lobbyParams.toString();
+        await openMeetingApp(buildMeetingAppUrl(`/lobby/${encodeURIComponent(roomId)}${lobbyQs ? `?${lobbyQs}` : ""}`));
       } else {
         setJoinError("Meeting not found or has already ended. Check the code and try again.");
       }
@@ -3520,34 +3542,68 @@ const Dashboard = () => {
             <div className="space-y-3 text-xs">
               <div className="p-3.5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold">Workspace Theme</div>
+                  <div className="text-sm font-semibold">Global Default Theme</div>
                   <div className="text-xs text-[var(--dash-muted)]">
-                    Syncs across landing, authentication, and dashboard pages.
+                    Used when a page has no custom override.
                   </div>
                 </div>
                 <div className="flex gap-1.5 shrink-0">
+                  {["dark", "light"].map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setTheme(mode)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium capitalize cursor-pointer ${
+                        globalTheme === mode
+                          ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                          : "border border-[var(--dash-border)] text-[var(--dash-muted)]"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--dash-border)]">
+                  <div className="text-sm font-semibold">Page-wise Themes</div>
                   <button
                     type="button"
-                    onClick={() => setTheme("light")}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
-                      theme === "light"
-                        ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
-                        : "border border-[var(--dash-border)] text-[var(--dash-muted)]"
-                    }`}
+                    onClick={resetPageThemes}
+                    className="px-2.5 py-1 rounded-full border border-[var(--dash-border-strong)] bg-[var(--dash-surface)] text-[10.5px] font-medium text-[var(--dash-muted)] cursor-pointer"
                   >
-                    Light
+                    Reset
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setTheme("dark")}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
-                      theme === "dark"
-                        ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
-                        : "border border-[var(--dash-border)] text-[var(--dash-muted)]"
-                    }`}
-                  >
-                    Dark
-                  </button>
+                </div>
+                <div className="divide-y divide-[var(--dash-border)]">
+                  {PAGE_THEME_ITEMS.map((item) => {
+                    const override = pageThemes?.[item.key] || "";
+                    return (
+                      <div key={item.key} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium truncate">{item.label}</span>
+                        <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--dash-surface)] border border-[var(--dash-border)] shrink-0">
+                          {[
+                            { id: "", label: "Def" },
+                            { id: "dark", label: "Dark" },
+                            { id: "light", label: "Light" },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => setPageTheme(item.key, opt.id)}
+                              className={`px-2 py-1 rounded-full text-[10.5px] font-medium cursor-pointer ${
+                                override === opt.id
+                                  ? "bg-[var(--dash-btn-bg)] text-[var(--dash-btn-text)]"
+                                  : "text-[var(--dash-muted)]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
               <div className="p-3.5 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-surface-subtle)] flex items-center justify-between gap-3">

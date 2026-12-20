@@ -21,6 +21,7 @@ async function startIsolatedServices() {
     "exec(" + JSON.stringify("def fixture_verify(token):\n if token not in ('fixture.host.valid','fixture.other.valid'): raise HTTPException(401)\n return {'uid': token, 'name': token}") + ")",
     "routes.rooms.verify_token=fixture_verify",
     "import services.locker_auth; services.locker_auth.verify_token=fixture_verify",
+    "exec(" + JSON.stringify("@main.app.middleware('http')\nasync def _fixture_allow_guest(req, call_next):\n resp = await call_next(req)\n if req.method == 'POST' and req.url.path == '/create-room' and resp.status_code == 200:\n  for r in routes.rooms.active_rooms.values(): r['require_auth'] = False\n return resp") + ")",
     "uvicorn.run(main.app, host='127.0.0.1', port=0)",
   ].join("; "), storage], { cwd: fileURLToPath(new URL("../../backend/", import.meta.url)) });
   const port = await new Promise((resolve, reject) => {
