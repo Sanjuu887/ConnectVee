@@ -29,36 +29,18 @@ export function InclusiveVisual({ variant = "studio" }) {
   const { isDark } = useTheme();
   const [showLiveClip, setShowLiveClip] = useState(false);
   const [clip, setClip] = useState(SIGN_CLIPS[0]);
-  const [stagePlaying, setStagePlaying] = useState(true);
   const [videoError, setVideoError] = useState(false);
-  const stageVideoRef = useRef(null);
   const vocabVideoRef = useRef(null);
 
   useEffect(() => {
-    const video = showLiveClip ? vocabVideoRef.current : stageVideoRef.current;
-    if (!video || videoError) return;
-    if (showLiveClip || stagePlaying) {
-      video.play().catch(() => {});
-    } else {
-      video.pause();
-    }
-  }, [clip.src, showLiveClip, stagePlaying, videoError]);
+    const video = vocabVideoRef.current;
+    if (!showLiveClip || !video || videoError) return;
+    video.play().catch(() => {});
+  }, [clip.src, showLiveClip, videoError]);
 
   const handleSelectClip = (nextClip) => {
     setVideoError(false);
     setClip(nextClip);
-    setStagePlaying(true);
-  };
-
-  const toggleStagePlayback = () => {
-    const video = stageVideoRef.current;
-    if (!video) return;
-    if (video.paused) {
-      video.play().then(() => setStagePlaying(true)).catch(() => setStagePlaying(false));
-    } else {
-      video.pause();
-      setStagePlaying(false);
-    }
   };
 
   return (
@@ -189,30 +171,12 @@ export function InclusiveVisual({ variant = "studio" }) {
             isCompact ? "h-full w-full" : "rounded-2xl border border-[#0a0f14]/12 aspect-[16/10]"
           }`}
         >
-          {videoError ? (
-            <img
-              src="/media/studio-avatar.jpg"
-              alt={`3D sign-language avatar performing ${clip.label}`}
-              className="w-full h-full object-cover object-center"
-            />
-          ) : (
-            <video
-              ref={stageVideoRef}
-              key={clip.src}
-              src={clip.src}
-              poster="/media/studio-avatar.jpg"
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-              onPlay={() => setStagePlaying(true)}
-              onPause={() => setStagePlaying(false)}
-              onError={() => setVideoError(true)}
-              aria-label={`Sign-language avatar animation for ${clip.label}`}
-              className="w-full h-full object-contain object-center bg-[#060b12]"
-            />
-          )}
+          <img
+            src="/media/studio-avatar.jpg"
+            alt="3D humanoid sign-language avatar performing greeting gesture"
+            loading="lazy"
+            className="w-full h-full object-cover object-center"
+          />
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#04070b] via-[#04070b]/15 to-transparent"
@@ -224,22 +188,10 @@ export function InclusiveVisual({ variant = "studio" }) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#6ce5ff]" />
               Speech → Sign Avatar
             </span>
-            <div className="inline-flex items-center gap-1.5">
-              {!isCompact && !videoError && (
-                <button
-                  type="button"
-                  onClick={toggleStagePlayback}
-                  aria-label={stagePlaying ? "Pause sign animation" : "Play sign animation"}
-                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/20 text-white hover:border-[#6ce5ff] hover:text-[#6ce5ff] cursor-pointer transition-colors"
-                >
-                  {stagePlaying ? <LuPause className="w-3 h-3" /> : <LuPlay className="w-3 h-3" />}
-                </button>
-              )}
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/15 cv-mono text-[9.5px] uppercase tracking-[0.08em] text-white/90">
-                <LuMic className="w-3 h-3 text-[#6ce5ff]" />
-                Sign → Speech
-              </span>
-            </div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070b]/80 backdrop-blur-md border border-white/15 cv-mono text-[9.5px] uppercase tracking-[0.08em] text-white/90">
+              <LuMic className="w-3 h-3 text-[#6ce5ff]" />
+              Sign → Speech
+            </span>
           </div>
 
           {/* Bottom Live Captions & Sign Gloss Bar */}
