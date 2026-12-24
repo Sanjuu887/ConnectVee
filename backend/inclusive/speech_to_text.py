@@ -3,7 +3,36 @@ import io
 import wave
 
 MAX_AUDIO_BYTES = 320_044  # 10 seconds of 16 kHz, mono PCM16
-LANGUAGES = frozenset({"en-US", "en-IN", "en-GB"})
+
+# BCP-47 locales accepted by both browser Web Speech API (Chromium) and
+# SpeechRecognition's Google recognizer fallback (recognize_google).
+LANGUAGES = frozenset({
+    "en-US", "en-IN", "en-GB",
+    "te-IN", "hi-IN", "ta-IN", "kn-IN", "ml-IN", "bn-IN", "mr-IN",
+    "es-ES", "fr-FR", "de-DE", "pt-BR",
+    "ja-JP", "ko-KR", "zh-CN", "ar-SA", "ru-RU",
+})
+
+# Base ISO 639-1 codes supported for optional text translation via Groq LLM.
+TRANSLATION_LANG_NAMES = {
+    "en": "English",
+    "te": "Telugu",
+    "hi": "Hindi",
+    "ta": "Tamil",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "bn": "Bengali",
+    "mr": "Marathi",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "pt": "Portuguese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "zh": "Chinese",
+    "ar": "Arabic",
+    "ru": "Russian",
+}
 
 
 def validate_wav(data):

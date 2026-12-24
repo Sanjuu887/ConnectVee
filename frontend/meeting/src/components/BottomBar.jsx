@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { memo, useState, useRef, useEffect } from "react";
 import {
   Mic,
   MicOff,
@@ -15,7 +15,7 @@ import {
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "🎉", "👏", "🔥", "💯"];
 
-export default function BottomBar({
+const BottomBar = memo(function BottomBar({
   isMuted,
   isVideoOff,
   isScreenSharing = false,
@@ -39,174 +39,187 @@ export default function BottomBar({
 
   useEffect(() => {
     if (!showEmojiPicker) return;
-    const handler = (e) => {
+    const onPointerDown = (e) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target)) {
         setShowEmojiPicker(false);
       }
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setShowEmojiPicker(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [showEmojiPicker]);
 
   return (
-    <div className="w-full pb-3.5 pt-2 shrink-0 flex justify-center z-40 px-3 sm:px-5">
-      <footer
-        aria-label="Meeting controls"
-        className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 border rounded-full backdrop-blur-xl max-w-full"
-        style={{
-          background: "var(--cv-glass)",
-          borderColor: "var(--cv-border-strong)",
-          boxShadow: "var(--cv-shadow)",
-        }}
-      >
-        {/* GROUP 1 — ESSENTIAL CONTROLS */}
-        <div className="flex items-center gap-1 sm:gap-1.5">
-          <ToolbarButton
-            icon={isMuted ? MicOff : Mic}
-            label={isMuted ? "Unmute" : "Mute"}
-            active={isMuted}
-            danger={isMuted}
-            onClick={onToggleMute}
+    <footer
+      aria-label="Meeting controls"
+      className="w-full h-[68px] shrink-0 px-3 sm:px-5 border-t flex items-center justify-between gap-2 z-40"
+      style={{
+        background: "var(--cv-bg-elevated)",
+        borderColor: "var(--cv-border)",
+      }}
+    >
+      {/* Left spacer on desktop for balanced center alignment */}
+      <div className="hidden lg:flex items-center gap-2 min-w-[140px]">
+        <span
+          className="inline-flex items-center gap-1.5 text-[11px] font-medium"
+          style={{ color: isMuted ? "var(--cv-danger)" : "var(--cv-text-muted)" }}
+        >
+          <span
+            className="w-1.5 h-1.5 rounded-full"
+            style={{ background: isMuted ? "var(--cv-danger)" : "var(--cv-emerald)" }}
           />
-          <ToolbarButton
-            icon={isVideoOff ? VideoOff : Video}
-            label={isVideoOff ? "Camera On" : "Stop Video"}
-            active={isVideoOff}
-            danger={isVideoOff}
-            onClick={onToggleVideo}
+          {isMuted ? "Mic muted" : "Mic live"}
+        </span>
+      </div>
+
+      {/* Center: Primary & Meeting Controls */}
+      <div className="flex flex-1 lg:flex-initial items-center justify-center gap-1.5 sm:gap-2 overflow-visible min-w-0">
+        <ControlButton
+          icon={isMuted ? MicOff : Mic}
+          label={isMuted ? "Unmute" : "Mute"}
+          active={isMuted}
+          danger={isMuted}
+          onClick={onToggleMute}
+        />
+        <ControlButton
+          icon={isVideoOff ? VideoOff : Video}
+          label={isVideoOff ? "Start video" : "Stop video"}
+          active={isVideoOff}
+          danger={isVideoOff}
+          onClick={onToggleVideo}
+        />
+        {onToggleScreenShare && (
+          <ControlButton
+            icon={MonitorUp}
+            label={isScreenSharing ? "Stop share" : "Share screen"}
+            active={isScreenSharing}
+            onClick={onToggleScreenShare}
+            hideLabelMobile
           />
-          {onToggleScreenShare && (
-            <ToolbarButton
-              icon={MonitorUp}
-              label={isScreenSharing ? "Stop Share" : "Share"}
-              active={isScreenSharing}
-              onClick={onToggleScreenShare}
-            />
+        )}
+
+        <span aria-hidden="true" className="hidden sm:block h-5 w-px mx-0.5 bg-[var(--cv-border-strong)] shrink-0" />
+
+        <ControlButton
+          icon={Captions}
+          label="Captions"
+          active={showCaptions}
+          onClick={onToggleCaptions}
+          hideLabelMobile
+        />
+        <div className="relative">
+          <ControlButton
+            icon={Users}
+            label="People"
+            active={showSidebar}
+            onClick={onToggleSidebar}
+            hideLabelMobile
+          />
+          {pendingJoinCount > 0 && (
+            <span
+              className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 text-[10px] font-bold rounded-full flex items-center justify-center"
+              style={{ background: "var(--cv-accent)", color: "var(--cv-accent-contrast)" }}
+            >
+              {pendingJoinCount}
+            </span>
+          )}
+        </div>
+        <div className="relative">
+          <ControlButton
+            icon={MessageSquare}
+            label="Chat"
+            active={showChat}
+            onClick={onToggleChat}
+            hideLabelMobile
+          />
+          {unreadChat > 0 && (
+            <span
+              className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 text-white text-[10px] font-bold rounded-full flex items-center justify-center"
+              style={{ background: "var(--cv-danger)" }}
+            >
+              {unreadChat > 9 ? "9+" : unreadChat}
+            </span>
           )}
         </div>
 
-        <span
-          aria-hidden="true"
-          className="hidden sm:block h-5 w-px shrink-0"
-          style={{ background: "var(--cv-border-strong)" }}
-        />
-
-        {/* GROUP 2 — MEETING TOOLS */}
-        <div className="flex items-center gap-1 sm:gap-1.5 relative">
-          <ToolbarButton
-            icon={Captions}
-            label="Live Captions"
-            active={showCaptions}
-            onClick={onToggleCaptions}
+        <div className="relative" ref={pickerRef}>
+          <ControlButton
+            icon={Smile}
+            label="React"
+            active={showEmojiPicker}
+            onClick={() => setShowEmojiPicker((v) => !v)}
             hideLabelMobile
           />
-          <div className="relative">
-            <ToolbarButton
-              icon={Users}
-              label="People"
-              active={showSidebar}
-              onClick={onToggleSidebar}
-              hideLabelMobile
-            />
-            {pendingJoinCount > 0 && (
-              <span
-                className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 text-[10px] font-bold rounded-full flex items-center justify-center shadow"
-                style={{ background: "var(--cv-accent)", color: "var(--cv-accent-contrast)" }}
-              >
-                {pendingJoinCount}
-              </span>
-            )}
-          </div>
-          <div className="relative">
-            <ToolbarButton
-              icon={MessageSquare}
-              label="Chat"
-              active={showChat}
-              onClick={onToggleChat}
-              hideLabelMobile
-            />
-            {unreadChat > 0 && (
-              <span
-                className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow"
-                style={{ background: "var(--cv-danger)" }}
-              >
-                {unreadChat > 9 ? "9+" : unreadChat}
-              </span>
-            )}
-          </div>
-          <div className="relative" ref={pickerRef}>
-            <ToolbarButton
-              icon={Smile}
-              label="React"
-              active={showEmojiPicker}
-              onClick={() => setShowEmojiPicker((v) => !v)}
-              hideLabelMobile
-            />
-            {showEmojiPicker && (
-              <div
-                className="absolute bottom-[calc(100%+12px)] left-1/2 -translate-x-1/2 border rounded-2xl p-2 shadow-2xl z-50"
-                style={{
-                  background: "var(--cv-surface)",
-                  borderColor: "var(--cv-border-strong)",
-                }}
-              >
-                <div className="flex gap-1.5">
-                  {REACTION_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => {
-                        onReaction(emoji);
-                        setShowEmojiPicker(false);
-                      }}
-                      className="w-9 h-9 text-lg rounded-xl transition-transform hover:scale-110 active:scale-95 cursor-pointer flex items-center justify-center"
-                      style={{ background: "var(--cv-surface-muted)" }}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
+          {showEmojiPicker && (
+            <div
+              className="cv-modal-enter absolute bottom-[calc(100%+10px)] left-1/2 -translate-x-1/2 border rounded-xl p-1.5 z-50"
+              style={{
+                background: "var(--cv-surface)",
+                borderColor: "var(--cv-border-strong)",
+                boxShadow: "var(--cv-shadow)",
+              }}
+            >
+              <div className="flex gap-1">
+                {REACTION_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      onReaction(emoji);
+                      setShowEmojiPicker(false);
+                    }}
+                    className="w-8 h-8 text-base rounded-lg hover:bg-[var(--cv-surface-hover)] cursor-pointer flex items-center justify-center"
+                    aria-label={`React with ${emoji}`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
               </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer hover:bg-[var(--cv-surface-hover)] hover:border-[var(--cv-accent)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
-            style={{
-              background: "var(--cv-surface)",
-              borderColor: "var(--cv-border-strong)",
-              color: "var(--cv-text)",
-            }}
-            title="Meeting Settings"
-            aria-label="Settings"
-          >
-            <Settings size={15} />
-          </button>
+            </div>
+          )}
         </div>
 
-        <span
-          aria-hidden="true"
-          className="hidden sm:block h-5 w-px shrink-0"
-          style={{ background: "var(--cv-border-strong)" }}
-        />
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Meeting settings"
+          aria-label="Settings"
+          className="hidden sm:inline-flex items-center justify-center w-10 h-10 rounded-lg border cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50 shrink-0"
+          style={{
+            background: "var(--cv-surface)",
+            borderColor: "var(--cv-border)",
+            color: "var(--cv-text-muted)",
+          }}
+        >
+          <Settings size={16} strokeWidth={1.9} />
+        </button>
+      </div>
 
-        {/* LEAVE */}
+      {/* Right: Separated Leave Action */}
+      <div className="flex items-center justify-end lg:min-w-[140px] shrink-0">
         <button
           type="button"
           onClick={onLeave}
-          className="flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-full text-white hover:brightness-110 active:scale-95 transition-all duration-150 cursor-pointer shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+          aria-label="Leave meeting"
+          title="Leave meeting"
+          className="inline-flex items-center justify-center gap-1.5 h-10 px-3 sm:px-4 rounded-lg text-xs font-semibold text-white cursor-pointer hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
           style={{ background: "var(--cv-danger)" }}
         >
-          <LogOut size={14} />
-          <span>Leave</span>
+          <LogOut size={15} strokeWidth={2} />
+          <span className="hidden sm:inline">Leave</span>
         </button>
-      </footer>
-    </div>
+      </div>
+    </footer>
   );
-}
+});
 
-function ToolbarButton({
+function ControlButton({
   icon,
   label,
   active,
@@ -226,12 +239,11 @@ function ToolbarButton({
           background: "var(--cv-accent)",
           color: "var(--cv-accent-contrast)",
           borderColor: "transparent",
-          boxShadow: "0 2px 10px var(--cv-accent-soft)",
         }
       : {
           background: "var(--cv-surface)",
           color: "var(--cv-text)",
-          borderColor: "var(--cv-border-strong)",
+          borderColor: "var(--cv-border)",
         };
 
   return (
@@ -241,13 +253,15 @@ function ToolbarButton({
       aria-pressed={Boolean(active)}
       aria-label={label}
       title={label}
-      className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11.5px] font-medium transition-all duration-150 cursor-pointer hover:bg-[var(--cv-surface-hover)] hover:border-[var(--cv-accent)] hover:brightness-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+      className="inline-flex items-center justify-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-lg border text-xs font-medium cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50 shrink-0"
       style={style}
     >
-      <ButtonIcon size={15} strokeWidth={1.9} className="shrink-0" />
-      <span className={hideLabelMobile ? "hidden lg:inline whitespace-nowrap" : "hidden sm:inline whitespace-nowrap"}>
+      <ButtonIcon size={16} strokeWidth={1.9} className="shrink-0" />
+      <span className={hideLabelMobile ? "hidden xl:inline whitespace-nowrap" : "hidden md:inline whitespace-nowrap"}>
         {label}
       </span>
     </button>
   );
 }
+
+export default BottomBar;

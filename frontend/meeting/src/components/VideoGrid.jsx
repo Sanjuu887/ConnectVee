@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Mic,
   MicOff,
@@ -9,8 +9,20 @@ import {
   MonitorUp,
   Accessibility,
   Crown,
+  WifiOff,
+  LayoutGrid,
+  UserSquare2,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
 } from "lucide-react";
 import { isRemoteVideoLive } from "../hooks/webrtcHelpers";
+import {
+  deduplicateParticipants,
+  getEqualGridLayout,
+  paginateParticipants,
+  resolveGridMode,
+} from "./videoGridLayout";
 
 function useRemoteVideoActive(isLocal, stream, trackVersion = 0, videoRef = null) {
   const [hasLiveVideo, setHasLiveVideo] = useState(false);
@@ -50,11 +62,10 @@ function useRemoteVideoActive(isLocal, stream, trackVersion = 0, videoRef = null
     };
 
     const initRaf = requestAnimationFrame(() => setHasLiveVideo(checkActive()));
-
     const recheckInterval = setInterval(() => {
       const active = checkActive();
       setHasLiveVideo((prev) => (prev !== active ? active : prev));
-    }, 1000);
+    }, 1500);
 
     stream.getVideoTracks().forEach(subscribeTrack);
 
@@ -96,8 +107,8 @@ function useRemoteVideoActive(isLocal, stream, trackVersion = 0, videoRef = null
   return !isLocal && Boolean(stream) && hasLiveVideo;
 }
 
-export default function VideoGrid({
-  participants,
+const VideoGrid = memo(function VideoGrid({
+  participants: rawParticipants,
   hostVideoRef,
   isCameraOn,
   isHostMuted,
@@ -110,8 +121,12 @@ export default function VideoGrid({
   localPeerId = null,
   recordingActive = false,
   onGridWidthChange,
+  peerQuality = {},
 }) {
+  const participants = useMemo(() => deduplicateParticipants(rawParticipants), [rawParticipants]);
   const [lastActiveId, setLastActiveId] = useState(null);
+  const [preferredLayout, setPreferredLayout] = useState("auto"); // "auto" | "speaker"
+  const [gridPage, setGridPage] = useState(0);
   const equalGridRef = useRef(null);
   const stageSectionRef = useRef(null);
   const stageTileRef = useRef(null);
@@ -152,8 +167,17 @@ export default function VideoGrid({
     return participants.find((p) => p.isScreenSharing) || null;
   }, [participants, isScreenSharing]);
 
-  const useStageStripLayout =
-    Boolean(pinnedParticipant) || Boolean(sharingParticipant) || participants.length > 4;
+  const gridMode = resolveGridMode({
+    participantCount: participants.length,
+    preferredLayout,
+    hasPinned: Boolean(pinnedParticipant),
+    hasScreenShare: Boolean(sharingParticipant),
+  });
+  const useStageStripLayout = gridMode === "stage-strip";
+  const pageData = useMemo(
+    () => paginateParticipants(participants, gridPage),
+    [participants, gridPage],
+  );
 
   const mainParticipant = useMemo(() => {
     if (!participants.length) return null;
@@ -180,7 +204,7 @@ export default function VideoGrid({
         onGridWidthChange(null);
         return;
       }
-      if (!useStageStripLayout && participants.length >= 2 && participants.length <= 4) {
+      if (!useStageStripLayout && participants.length >= 2) {
         const width = equalGridRef.current?.getBoundingClientRect().width || 0;
         onGridWidthChange(width > 0 ? Math.round(width) : null);
         return;
@@ -194,7 +218,7 @@ export default function VideoGrid({
       const stripEl = stripRef.current;
       if (stripEl && sectionEl && getComputedStyle(sectionEl).flexDirection === "row") {
         const stripWidth = stripEl.getBoundingClientRect().width || 0;
-        const gap = parseFloat(getComputedStyle(sectionEl).columnGap || getComputedStyle(sectionEl).gap) || 14;
+        const gap = parseFloat(getComputedStyle(sectionEl).columnGap || getComputedStyle(sectionEl).gap) || 12;
         onGridWidthChange(Math.round(tileWidth + (stripWidth > 0 ? gap + stripWidth : 0)));
         return;
       }
@@ -229,45 +253,100 @@ export default function VideoGrid({
     return recordingVotes[uid] !== true;
   };
 
-  // Equal balanced layouts for 1, 2, 3, or 4 participants (unless pinned or screen-sharing)
-  if (!useStageStripLayout && participants.length >= 2 && participants.length <= 4) {
-    const count = participants.length;
-    const gridCols =
-      count === 2
-        ? "grid-cols-1 md:grid-cols-2 max-w-[1180px]"
-        : count === 3
-          ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-[1340px]"
-          : "grid-cols-1 sm:grid-cols-2 max-w-[1060px]";
+  const resolveConnectionBadge = (p) => {
+    if (p.isLocal) return null;
+    const pq = peerQuality[p.id];
+    if (!pq) return null;
+    if (pq.connectionState === "connecting" || pq.iceConnectionState === "checking") {
+      return "connecting";
+    }
+    if (pq.iceConnectionState === "disconnected" || pq.connectionState === "disconnected" || pq.connectionState === "failed") {
+      return "reconnecting";
+    }
+    if (pq.level === "poor" || pq.level === "offline") return "weak";
+    return null;
+  };
+
+  const renderLayoutSwitcher = () => {
+    if (participants.length < 2) return null;
+    const showSpeakerActive = useStageStripLayout && !sharingParticipant && !pinnedParticipant;
+    return (
+      <div
+        role="group"
+        aria-label="Meeting layout"
+        className="absolute top-2.5 right-3 z-30 inline-flex items-center p-0.5 rounded-lg border"
+        style={{ background: "var(--cv-bg-elevated)", borderColor: "var(--cv-border)" }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setPreferredLayout("auto");
+            if (pinnedParticipant) onPinParticipant?.(null);
+          }}
+          aria-pressed={!showSpeakerActive && !pinnedParticipant}
+          title="Equal grid layout"
+          className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[10.5px] font-medium cursor-pointer"
+          style={
+            !showSpeakerActive && !pinnedParticipant
+              ? { background: "var(--cv-accent)", color: "var(--cv-accent-contrast)" }
+              : { color: "var(--cv-text-muted)" }
+          }
+        >
+          <LayoutGrid size={11} />
+          <span className="hidden sm:inline">Grid</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPreferredLayout("speaker")}
+          aria-pressed={showSpeakerActive}
+          title="Active speaker focus layout"
+          className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[10.5px] font-medium cursor-pointer"
+          style={
+            showSpeakerActive
+              ? { background: "var(--cv-accent)", color: "var(--cv-accent-contrast)" }
+              : { color: "var(--cv-text-muted)" }
+          }
+        >
+          <UserSquare2 size={11} />
+          <span className="hidden sm:inline">Speaker</span>
+        </button>
+      </div>
+    );
+  };
+
+  // Equal balanced grid for 2–9+ participants (paginated at 9 per page)
+  if (!useStageStripLayout && participants.length >= 2) {
+    const count = pageData.items.length;
+    const { colsClass: gridCols, maxTileHeightClass: maxTileHeight } = getEqualGridLayout(count);
 
     return (
       <section
         aria-label="Meeting Stage"
-        data-grid-count={count}
+        data-grid-count={participants.length}
         data-grid-mode="equal"
-        className="flex-1 flex items-center justify-center px-3 sm:px-5 py-3 overflow-y-auto md:overflow-hidden min-h-0 w-full"
+        data-grid-page={pageData.page + 1}
+        className="relative flex-1 flex flex-col items-center justify-center p-3 sm:p-4 overflow-y-auto md:overflow-hidden min-h-0 w-full"
       >
-        <div ref={equalGridRef} className={`grid ${gridCols} gap-3.5 w-full my-auto transition-all duration-300`}>
-          {participants.map((p) => {
+        {renderLayoutSwitcher()}
+        <div ref={equalGridRef} className={`grid ${gridCols} gap-3 w-full my-auto`}>
+          {pageData.items.map((p) => {
             const pSpeaking = Boolean(speakingPeers[p.id] || (p.isLocal && speakingPeers.host));
             const pPinned = pinnedId === p.id;
             const pSharing = Boolean((p.isLocal && isScreenSharing) || p.isScreenSharing);
             const pExcluded = resolveRecordingExcluded(p);
             const uid = p.isLocal && localPeerId ? localPeerId : p.id;
+            const connBadge = resolveConnectionBadge(p);
             return (
               <div
                 key={p.id}
                 data-participant-id={uid}
                 data-recording-excluded={pExcluded ? "true" : undefined}
                 data-screen-share={pSharing ? "true" : undefined}
-                className={`relative w-full aspect-video rounded-[20px] overflow-hidden border transition-all duration-300 group ${
-                  count === 4 ? "max-h-[min(36vh,360px)]" : "max-h-[min(64vh,520px)]"
-                }`}
+                className={`relative w-full aspect-video rounded-xl overflow-hidden border transition-colors duration-200 group ${maxTileHeight}`}
                 style={{
                   background: "var(--cv-tile-bg)",
                   borderColor: pSpeaking ? "var(--cv-accent)" : "var(--cv-border)",
-                  boxShadow: pSpeaking
-                    ? "0 0 0 2px var(--cv-accent-soft), var(--cv-shadow)"
-                    : "var(--cv-shadow)",
+                  boxShadow: pSpeaking ? "inset 0 0 0 1px var(--cv-accent)" : "none",
                 }}
               >
                 <VideoTile
@@ -283,12 +362,44 @@ export default function VideoGrid({
                   isSharing={pSharing}
                   showPinControl
                   recordingExcluded={recordingActive && pExcluded}
+                  connectionIssue={connBadge === "weak"}
+                  connectionStateBadge={connBadge === "connecting" || connBadge === "reconnecting" ? connBadge : null}
                   onTogglePin={() => onPinParticipant?.(pPinned ? null : p.id)}
                 />
               </div>
             );
           })}
         </div>
+
+        {pageData.hasPagination && (
+          <nav
+            aria-label="Participant pages"
+            className="mt-2 shrink-0 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border text-[11px]"
+            style={{ background: "var(--cv-bg-elevated)", borderColor: "var(--cv-border)", color: "var(--cv-text-muted)" }}
+          >
+            <button
+              type="button"
+              onClick={() => setGridPage((p) => Math.max(0, p - 1))}
+              disabled={pageData.page === 0}
+              aria-label="Previous participants page"
+              className="p-0.5 rounded hover:bg-[var(--cv-surface-hover)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span className="cv-mono tabular-nums">
+              {pageData.page + 1} / {pageData.totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setGridPage((p) => Math.min(pageData.totalPages - 1, p + 1))}
+              disabled={pageData.page >= pageData.totalPages - 1}
+              aria-label="Next participants page"
+              className="p-0.5 rounded hover:bg-[var(--cv-surface-hover)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </nav>
+        )}
       </section>
     );
   }
@@ -304,6 +415,7 @@ export default function VideoGrid({
   );
   const mainUid = mainParticipant.isLocal && localPeerId ? localPeerId : mainParticipant.id;
   const isMainExcluded = resolveRecordingExcluded(mainParticipant);
+  const mainConnBadge = resolveConnectionBadge(mainParticipant);
 
   return (
     <section
@@ -311,34 +423,25 @@ export default function VideoGrid({
       aria-label="Meeting Stage"
       data-grid-count={participants.length}
       data-grid-mode={isSolo ? "solo" : "stage-strip"}
-      className="flex-1 flex flex-col lg:flex-row items-center justify-center gap-3.5 px-3 sm:px-5 py-3 overflow-hidden min-h-0 w-full"
+      className="relative flex-1 flex flex-col lg:flex-row items-center justify-center gap-3 p-3 sm:p-4 overflow-hidden min-h-0 w-full"
     >
-      {/* Balanced Main Active Speaker / Pinned / Screen Share Stage */}
-      <div
-        className={`flex-1 w-full h-full min-w-0 min-h-0 flex items-center justify-center ${
-          !isSolo && stripParticipants.length > 0 ? "lg:max-w-[960px]" : ""
-        }`}
-      >
+      {renderLayoutSwitcher()}
+      {/* Main Active Speaker / Pinned / Screen Share / Solo Stage */}
+      <div className="flex-1 w-full h-full min-w-0 min-h-0 flex items-center justify-center">
         <div
           ref={stageTileRef}
           data-participant-id={mainUid}
           data-recording-excluded={isMainExcluded ? "true" : undefined}
           data-screen-share={isMainSharing ? "true" : undefined}
-          className={`relative w-full aspect-video rounded-[22px] overflow-hidden border transition-all duration-300 ${
+          className={`relative w-full aspect-video rounded-xl overflow-hidden border transition-colors duration-200 group ${
             isSolo
-              ? "max-w-[min(780px,100%)] max-h-[min(520px,calc(100%-8px))]"
-              : "max-w-[min(960px,100%)] max-h-[calc(100%-8px)]"
+              ? "max-w-[min(860px,100%)] max-h-[min(560px,calc(100%-4px))]"
+              : "max-w-[min(1140px,100%)] max-h-[calc(100%-4px)]"
           }`}
           style={{
             background: "var(--cv-tile-bg)",
-            borderColor: isMainSpeaking
-              ? "var(--cv-accent)"
-              : isMainPinned
-                ? "var(--cv-border-strong)"
-                : "var(--cv-border)",
-            boxShadow: isMainSpeaking
-              ? "0 0 0 2px var(--cv-accent-soft), var(--cv-shadow)"
-              : "var(--cv-shadow)",
+            borderColor: isMainSpeaking ? "var(--cv-accent)" : "var(--cv-border)",
+            boxShadow: isMainSpeaking ? "inset 0 0 0 1px var(--cv-accent)" : "none",
           }}
         >
           <VideoTile
@@ -350,21 +453,24 @@ export default function VideoGrid({
             reactionTs={participantEmojis[mainParticipant.id]?.ts}
             isSpeaking={isMainSpeaking}
             isMainStage
+            isSolo={isSolo}
             isPinned={isMainPinned}
             isSharing={isMainSharing}
             showPinControl={participants.length > 1}
             recordingExcluded={recordingActive && isMainExcluded}
+            connectionIssue={mainConnBadge === "weak"}
+            connectionStateBadge={mainConnBadge === "connecting" || mainConnBadge === "reconnecting" ? mainConnBadge : null}
             onTogglePin={() => onPinParticipant?.(isMainPinned ? null : mainParticipant.id)}
           />
         </div>
       </div>
 
-      {/* Right Vertical Strip on Desktop / Horizontal Strip on Tablet & Mobile */}
+      {/* Side strip on desktop / horizontal strip on mobile & tablet */}
       {stripParticipants.length > 0 && (
         <aside
           ref={stripRef}
           aria-label="Other participants"
-          className="shrink-0 flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto pb-1 lg:pb-0 lg:pr-1 lg:w-[236px] xl:w-[264px] w-full lg:h-full max-h-[138px] lg:max-h-full justify-start"
+          className="shrink-0 flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto pb-1 lg:pb-0 lg:pr-0.5 lg:w-[228px] xl:w-[248px] w-full lg:h-full max-h-[126px] lg:max-h-full justify-start"
         >
           {stripParticipants.map((p) => {
             const pSpeaking = Boolean(speakingPeers[p.id] || (p.isLocal && speakingPeers.host));
@@ -372,21 +478,18 @@ export default function VideoGrid({
             const pSharing = Boolean((p.isLocal && isScreenSharing) || p.isScreenSharing);
             const pUid = p.isLocal && localPeerId ? localPeerId : p.id;
             const pExcluded = resolveRecordingExcluded(p);
+            const connBadge = resolveConnectionBadge(p);
             return (
               <div
                 key={p.id}
                 data-participant-id={pUid}
                 data-recording-excluded={pExcluded ? "true" : undefined}
                 data-screen-share={pSharing ? "true" : undefined}
-                className="relative shrink-0 w-[184px] sm:w-[210px] lg:w-full aspect-video rounded-2xl overflow-hidden border transition-all duration-200 group"
+                className="relative shrink-0 w-[176px] sm:w-[200px] lg:w-full aspect-video rounded-xl overflow-hidden border transition-colors duration-200 group"
                 style={{
                   background: "var(--cv-tile-bg)",
-                  borderColor: pSpeaking
-                    ? "var(--cv-accent)"
-                    : "var(--cv-border-strong)",
-                  boxShadow: pSpeaking
-                    ? "0 0 0 1px var(--cv-accent)"
-                    : "var(--cv-shadow-sm)",
+                  borderColor: pSpeaking ? "var(--cv-accent)" : "var(--cv-border)",
+                  boxShadow: pSpeaking ? "inset 0 0 0 1px var(--cv-accent)" : "none",
                 }}
               >
                 <VideoTile
@@ -401,6 +504,8 @@ export default function VideoGrid({
                   isSharing={pSharing}
                   showPinControl
                   recordingExcluded={recordingActive && pExcluded}
+                  connectionIssue={connBadge === "weak"}
+                  connectionStateBadge={connBadge === "connecting" || connBadge === "reconnecting" ? connBadge : null}
                   onTogglePin={() => onPinParticipant?.(pPinned ? null : p.id)}
                 />
               </div>
@@ -410,9 +515,17 @@ export default function VideoGrid({
       )}
     </section>
   );
-}
+});
 
-function VideoTile({
+const AVATAR_TONES = [
+  "#0F766E",
+  "#1D4ED8",
+  "#334155",
+  "#0E7490",
+  "#475569",
+];
+
+const VideoTile = memo(function VideoTile({
   participant,
   videoRef,
   isCameraOn,
@@ -421,10 +534,13 @@ function VideoTile({
   reactionTs,
   isSpeaking,
   isMainStage = false,
+  isSolo = false,
   isPinned = false,
   isSharing = false,
   showPinControl = false,
   recordingExcluded = false,
+  connectionIssue = false,
+  connectionStateBadge = null,
   onTogglePin,
 }) {
   const { id, name, isHost, isLocal, initials, stream, trackVersion = 0, inclusiveMode } = participant;
@@ -470,14 +586,7 @@ function VideoTile({
   }, [isLocal, stream, trackVersion, hasLiveVideo, isMainStage]);
 
   const showVideo = isLocal ? isCameraOn : Boolean(stream && isCameraOn !== false && hasLiveVideo);
-
-  const badgeColors = [
-    "linear-gradient(135deg, #0284C7, #38BDF8)",
-    "linear-gradient(135deg, #0F172A, #0284C7)",
-    "linear-gradient(135deg, #0D9488, #38BDF8)",
-    "linear-gradient(135deg, #1E293B, #38BDF8)",
-  ];
-  const colorIdx = name.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % badgeColors.length;
+  const colorIdx = (name || "").split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % AVATAR_TONES.length;
 
   return (
     <div className="relative w-full h-full flex items-center justify-center overflow-hidden select-none">
@@ -493,7 +602,7 @@ function VideoTile({
             objectFit: isSharing ? "contain" : "cover",
             transform: isSharing ? "none" : mirror ? "scaleX(-1)" : "none",
             display: showVideo ? "block" : "none",
-            background: isSharing ? "#04070B" : undefined,
+            background: isSharing ? "#0B0D10" : undefined,
           }}
         />
       ) : (
@@ -508,63 +617,100 @@ function VideoTile({
             height: "100%",
             objectFit: isSharing ? "contain" : "cover",
             display: showVideo ? "block" : "none",
-            background: isSharing ? "#04070B" : undefined,
+            background: isSharing ? "#0B0D10" : undefined,
           }}
         />
       )}
 
       {!showVideo && (
-        <div className="flex flex-col items-center justify-center gap-2 px-4 text-center">
+        <div className="flex flex-col items-center justify-center gap-3 px-6 text-center">
           <div
             className={`${
-              isMainStage ? "w-20 h-20 text-xl" : "w-12 h-12 text-sm"
-            } rounded-full flex items-center justify-center font-bold text-white shadow-lg border border-white/15`}
-            style={{ background: badgeColors[colorIdx] }}
+              isSolo
+                ? "w-24 h-24 text-2xl"
+                : isMainStage
+                  ? "w-20 h-20 text-xl"
+                  : "w-12 h-12 text-sm"
+            } rounded-full flex items-center justify-center font-semibold text-white ring-1 ring-white/10`}
+            style={{ background: AVATAR_TONES[colorIdx] }}
           >
             {initials || name?.charAt(0)?.toUpperCase() || "U"}
           </div>
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--cv-text-muted)" }}>
-            <VideoOff size={12} />
-            <span>{isMainStage ? `${name} · Camera off` : "Camera off"}</span>
-          </div>
+          {isMainStage && (
+            <div className="space-y-1">
+              <p className="text-sm font-medium" style={{ color: "var(--cv-text)" }}>
+                {name}{isLocal ? " (You)" : ""}
+              </p>
+              <p className="inline-flex items-center gap-1.5 text-xs" style={{ color: "var(--cv-text-muted)" }}>
+                <VideoOff size={12} />
+                <span>{isSolo ? "Camera is off · Waiting for others to join" : "Camera is off"}</span>
+              </p>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Top Left Status Badges */}
-      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10 pointer-events-none">
+      {/* Subtle bottom scrim when video is visible for clean nameplate legibility */}
+      {showVideo && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 bottom-0 h-16 pointer-events-none"
+          style={{ background: "linear-gradient(to top, rgba(0,0,0,0.62), rgba(0,0,0,0))" }}
+        />
+      )}
+
+      {/* Top Left Status Badges (only when meaningful) */}
+      <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 z-10 pointer-events-none">
         {isSharing && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0284C7]/90 backdrop-blur-md text-white cv-mono text-[10px] font-semibold uppercase tracking-wider shadow">
+          <span
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-white"
+            style={{ background: "rgba(13, 148, 136, 0.9)" }}
+          >
             <MonitorUp size={11} />
-            Presenting Screen
+            Presenting
           </span>
         )}
         {isSpeaking && !isSharing && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#04070B]/80 backdrop-blur-md border border-[#38BDF8]/50 text-[#7DD3FC] cv-mono text-[10px] font-semibold uppercase tracking-wider shadow">
-            <Volume2 size={11} className="animate-pulse" />
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/65 text-[10px] font-medium text-teal-300"
+          >
+            <Volume2 size={10} />
             Speaking
           </span>
         )}
         {inclusiveMode && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#04070B]/75 backdrop-blur-md border border-white/15 text-[#7DD3FC] cv-mono text-[9.5px] font-semibold uppercase tracking-wider">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/60 text-teal-300 text-[10px] font-medium">
             <Accessibility size={10} />
             Inclusive
           </span>
         )}
         {recordingExcluded && (
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#04070B]/80 backdrop-blur-md border border-amber-400/40 text-amber-300 cv-mono text-[9.5px] font-semibold uppercase tracking-wider">
-            Not Recorded
+          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-black/65 text-amber-300 text-[10px] font-medium">
+            Not recorded
+          </span>
+        )}
+        {connectionStateBadge && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/75 text-sky-300 text-[10px] font-medium">
+            <Loader2 size={10} className="animate-spin" />
+            {connectionStateBadge === "connecting" ? "Connecting" : "Reconnecting"}
+          </span>
+        )}
+        {!connectionStateBadge && connectionIssue && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 text-amber-300 text-[10px] font-medium">
+            <WifiOff size={10} />
+            Weak connection
           </span>
         )}
       </div>
 
-      {/* Top Right Pin / Mirror */}
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 z-20">
+      {/* Top Right Controls */}
+      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 z-20">
         {isLocal && showVideo && !isSharing && isMainStage && (
           <button
             type="button"
             onClick={() => setMirror((m) => !m)}
             title="Flip camera mirror"
-            className="px-2.5 py-1 rounded-full bg-[#04070B]/70 hover:bg-[#04070B]/90 backdrop-blur-md border border-white/15 text-white text-[10px] font-medium cursor-pointer transition-colors"
+            className="px-2 py-1 rounded-md bg-black/60 hover:bg-black/80 text-white text-[10.5px] font-medium cursor-pointer"
           >
             Mirror
           </button>
@@ -575,17 +721,18 @@ function VideoTile({
             type="button"
             onClick={onTogglePin}
             aria-label={isPinned ? "Return to automatic speaker" : `Pin ${name} to stage`}
-            title={isPinned ? "Unpin (Auto Speaker)" : "Pin to main stage"}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full backdrop-blur-md border text-[10px] font-medium cursor-pointer transition-all ${
+            title={isPinned ? "Unpin" : "Pin to stage"}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-medium cursor-pointer transition-opacity ${
               isPinned
-                ? "bg-[#38BDF8] text-[#04070B] border-transparent"
-                : "bg-[#04070B]/70 hover:bg-[#04070B]/90 text-white border-white/15 opacity-90 lg:opacity-0 lg:group-hover:opacity-100"
+                ? "text-white"
+                : "bg-black/60 hover:bg-black/80 text-white opacity-90 lg:opacity-0 lg:group-hover:opacity-100"
             }`}
+            style={isPinned ? { background: "var(--cv-accent)" } : undefined}
           >
             {isPinned ? (
               <>
                 <PinOff size={11} />
-                <span>Auto Speaker</span>
+                <span>Unpin</span>
               </>
             ) : (
               <Pin size={11} />
@@ -599,21 +746,19 @@ function VideoTile({
           key={`${reactionEmoji}-${reactionTs || ""}`}
           className="absolute inset-0 flex items-center justify-center pointer-events-none z-20"
         >
-          <span className="text-5xl sm:text-6xl drop-shadow-2xl animate-bounce">
-            {reactionEmoji}
-          </span>
+          <span className="text-5xl sm:text-6xl drop-shadow-lg">{reactionEmoji}</span>
         </div>
       )}
 
-      {/* Bottom Nameplate & Mic Status Pill */}
-      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none z-10">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#04070B]/75 backdrop-blur-md border border-white/15 text-white max-w-full shadow">
+      {/* Bottom Nameplate & Mic Status */}
+      <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none z-10">
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-black/55 text-white max-w-[82%]">
           <span className="text-xs font-medium truncate">
             {name}
             {isLocal ? " (You)" : ""}
           </span>
           {isHost && (
-            <span className="inline-flex items-center gap-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#7DD3FC] shrink-0">
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-teal-300 shrink-0">
               <Crown size={10} />
               Host
             </span>
@@ -621,10 +766,8 @@ function VideoTile({
         </div>
 
         <div
-          className={`w-7 h-7 rounded-full backdrop-blur-md border flex items-center justify-center shrink-0 ${
-            isMuted
-              ? "bg-rose-500/85 border-rose-400/50 text-white"
-              : "bg-[#04070B]/70 border-white/15 text-emerald-400"
+          className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
+            isMuted ? "bg-red-500/85 text-white" : "bg-black/55 text-emerald-400"
           }`}
           title={isMuted ? "Muted" : "Microphone active"}
         >
@@ -633,4 +776,6 @@ function VideoTile({
       </div>
     </div>
   );
-}
+});
+
+export default VideoGrid;

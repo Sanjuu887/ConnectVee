@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { X, Sun, Moon, Accessibility, Captions, Mic, Video, Languages } from "lucide-react";
 import { useTheme } from "../features/theme.jsx";
 import { useAnimatedPresence } from "../hooks/useAnimatedPresence";
+import { CAPTION_LANGUAGES } from "../features/captions/captionEngine";
 
 export default function MeetingSettingsModal({
   open,
@@ -189,9 +190,12 @@ export default function MeetingSettingsModal({
             onChange={(e) => onSpeechLanguageChange(e.target.value)}
             className="w-full rounded-xl px-3 py-2 text-sm cv-input"
           >
-            <option value="en-US">English (United States)</option>
-            <option value="en-IN">English (India)</option>
-            <option value="en-GB">English (United Kingdom)</option>
+            <option value="auto">Auto-detect (multilingual)</option>
+            {CAPTION_LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label === lang.native ? lang.label : `${lang.label} (${lang.native})`}
+              </option>
+            ))}
           </select>
         </div>
 

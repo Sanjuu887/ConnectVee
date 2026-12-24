@@ -56,17 +56,14 @@ export default function ParticipantsSidebar({
       }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 pt-3.5 pb-3 border-b" style={{ borderColor: "var(--cv-border)" }}>
+      <div className="flex items-center justify-between px-4 h-12 border-b shrink-0" style={{ borderColor: "var(--cv-border)" }}>
         <div className="flex items-center gap-2">
-          <h2
-            className="text-xs font-bold tracking-widest uppercase select-none"
-            style={{ color: "var(--cv-text-muted)" }}
-          >
-            Participants
+          <h2 className="cv-display text-[13.5px] font-semibold">
+            People
           </h2>
           <span
-            className="text-[11px] font-bold rounded-full min-w-[22px] h-[22px] flex items-center justify-center px-1.5"
-            style={{ background: "var(--cv-surface-muted)", color: "var(--cv-text)" }}
+            className="text-[11px] font-medium rounded-md min-w-[22px] h-[20px] flex items-center justify-center px-1.5 tabular-nums"
+            style={{ background: "var(--cv-surface-muted)", color: "var(--cv-text-muted)" }}
           >
             {participants.length}
           </span>

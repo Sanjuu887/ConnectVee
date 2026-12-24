@@ -50,6 +50,52 @@ export function extractLiveAudioTracks(stream) {
 }
 
 /**
+ * Deterministic signature of a peer's live audio track IDs so audio elements
+ * only rebind srcObject when the actual track set changes.
+ */
+export function buildAudioTrackSignature(stream) {
+  const ids = extractLiveAudioTracks(stream)
+    .map((t) => String(t.id))
+    .sort();
+  return ids.join("|");
+}
+
+/**
+ * Determine whether binding a local track to a transceiver requires SDP
+ * renegotiation so the remote peer actually receives the track.
+ */
+export function shouldTriggerAudioRenegotiation(transceiver, track) {
+  if (!track) return false;
+  if (!transceiver) return true;
+  return transceiver.direction === "recvonly" || transceiver.direction === "inactive";
+}
+
+/**
+ * Extract inbound audio RTP counters from an RTCStatsReport for diagnostics.
+ */
+export function extractInboundAudioStats(statsReport) {
+  let audioPacketsReceived = 0;
+  let audioBytesReceived = 0;
+  let audioPacketsLost = 0;
+  let jitterMs = null;
+
+  if (statsReport && typeof statsReport.forEach === "function") {
+    statsReport.forEach((report) => {
+      if (report.type === "inbound-rtp" && report.kind === "audio") {
+        audioPacketsReceived += Number(report.packetsReceived || 0);
+        audioBytesReceived += Number(report.bytesReceived || 0);
+        audioPacketsLost += Number(report.packetsLost || 0);
+        if (typeof report.jitter === "number") {
+          jitterMs = report.jitter * 1000;
+        }
+      }
+    });
+  }
+
+  return { audioPacketsReceived, audioBytesReceived, audioPacketsLost, jitterMs };
+}
+
+/**
  * Check whether a remote peer's video should be shown on screen.
  * Allows either an unmuted live enabled track or a live enabled track with a decoded video frame.
  */

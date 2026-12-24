@@ -5,16 +5,25 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import urllib.request
 import uuid
 from time import monotonic, time
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
+from config import GROQ_API_KEY, GROQ_MODEL
 from models.platform_store import platform_store
 from routes.inclusive import SIGN_LABELS
-from inclusive.speech_to_text import MAX_AUDIO_BYTES, LANGUAGES, validate_wav, transcribe_wav
+from inclusive.speech_to_text import (
+    MAX_AUDIO_BYTES,
+    LANGUAGES,
+    TRANSLATION_LANG_NAMES,
+    validate_wav,
+    transcribe_wav,
+)
 from services.collab_invites import (
     build_collab_payload,
     clear_collab_presence,
@@ -641,6 +650,95 @@ async def speech_audio(room_id: str, request: Request, language: str = "en-US"):
         member["speech_busy"] = False
 
 
+_UTTERANCE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_CAPTION_LANG_SOURCES = frozenset({"detected", "selected", "preserved"})
+_GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+def _translate_caption_with_groq(text: str, source_name: str, target_name: str) -> str:
+    payload = json.dumps({
+        "model": GROQ_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    f"Translate the following live meeting caption from {source_name} to {target_name}. "
+                    "Output ONLY the translated caption text with no quotes, labels, or explanations."
+                ),
+            },
+            {"role": "user", "content": text},
+        ],
+        "max_tokens": 512,
+        "temperature": 0.2,
+    })
+    req = urllib.request.Request(
+        _GROQ_API_URL,
+        data=payload.encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ConnectVee App",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    return body["choices"][0]["message"]["content"].strip()
+
+
+@router.post("/room/{room_id}/translate-caption")
+async def translate_caption(room_id: str, request: Request):
+    """Room-scoped optional text translation for live meeting captions (no audio/TTS)."""
+    room = room_for(room_id)
+    member, _ = await resolve_member(request, room)
+    socket = room["participants"].get(member["id"])
+    if socket is None:
+        raise HTTPException(403, "Connected meeting membership required")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid translation request") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Invalid translation request")
+
+    text = body.get("text", "")
+    raw_source = str(body.get("source_language", "auto") or "auto").strip().lower()
+    raw_target = str(body.get("target_language", "") or "").strip().lower()
+    source_code = raw_source.split("-")[0]
+    target_code = raw_target.split("-")[0]
+
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "Caption text is required")
+    text = text.strip()
+    if len(text) > 1000:
+        raise HTTPException(413, "Caption text too long")
+    if target_code not in TRANSLATION_LANG_NAMES:
+        raise HTTPException(400, "Unsupported target language")
+    if source_code != "auto" and source_code not in TRANSLATION_LANG_NAMES:
+        raise HTTPException(400, "Unsupported source language")
+    if source_code == target_code:
+        return {"translated_text": text, "source_language": source_code, "target_language": target_code}
+    if not GROQ_API_KEY:
+        raise HTTPException(503, "Caption translation service is not configured")
+
+    now = monotonic()
+    if now - member.get("translate_last", float("-inf")) < 0.25:
+        raise HTTPException(429, "Translation rate limit reached")
+    member["translate_last"] = now
+
+    source_name = TRANSLATION_LANG_NAMES.get(source_code, "the detected spoken language")
+    target_name = TRANSLATION_LANG_NAMES[target_code]
+    try:
+        translated = await run_in_threadpool(_translate_caption_with_groq, text, source_name, target_name)
+    except Exception:
+        raise HTTPException(502, "Caption translation provider unavailable") from None
+    return {
+        "translated_text": translated[:2000],
+        "source_language": source_code,
+        "target_language": target_code,
+    }
+
+
 @router.websocket("/ws")
 async def websocket_signaling(websocket: WebSocket):
     room_id = websocket.query_params.get("room_id")
@@ -826,8 +924,28 @@ async def websocket_signaling(websocket: WebSocket):
                 text = message.get("text")
                 if not isinstance(text, str) or not text.strip() or len(text) > 2000:
                     continue
-                message["text"] = text.strip()
-                message["senderName"] = member["name"]
+                sanitized = {
+                    "type": "app-message",
+                    "appType": app_type,
+                    "sender": user_id,
+                    "senderName": member["name"],
+                    "text": text.strip(),
+                    "serverTs": int(time() * 1000),
+                }
+                if isinstance(message.get("target"), str) and message["target"]:
+                    sanitized["target"] = message["target"]
+                if app_type == "speech":
+                    sanitized["isFinal"] = bool(message.get("isFinal", True))
+                    utterance_id = message.get("utteranceId")
+                    if isinstance(utterance_id, str) and _UTTERANCE_ID_RE.match(utterance_id):
+                        sanitized["utteranceId"] = utterance_id
+                    lang = message.get("language")
+                    if isinstance(lang, str) and lang in LANGUAGES:
+                        sanitized["language"] = lang
+                    lang_src = message.get("languageSource")
+                    if isinstance(lang_src, str) and lang_src in _CAPTION_LANG_SOURCES:
+                        sanitized["languageSource"] = lang_src
+                message = sanitized
 
 
             target = message.get("target")

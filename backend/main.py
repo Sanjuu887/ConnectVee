@@ -896,12 +896,7 @@ async def translate_text(request: Request, uid: str = Depends(locker_uid)):
         return {"translated_text": text}
 
     # Map language codes to full names for better LLM output
-    LANG_NAMES = {
-        "en": "English", "ta": "Tamil", "te": "Telugu", "hi": "Hindi",
-        "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "es": "Spanish",
-        "fr": "French", "de": "German", "ar": "Arabic", "pt": "Portuguese",
-        "ru": "Russian",
-    }
+    from inclusive.speech_to_text import TRANSLATION_LANG_NAMES as LANG_NAMES
     if target_language not in LANG_NAMES or source_language not in LANG_NAMES:
         return JSONResponse(status_code=400, content={"error": "Unsupported language"})
     if not GROQ_API_KEY:

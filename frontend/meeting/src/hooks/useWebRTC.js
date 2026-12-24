@@ -6,9 +6,11 @@ import {
   classifyNetworkQuality,
   computeVideoEncodingParams,
   decideOfferAction,
+  extractInboundAudioStats,
   mergePeerTrack,
   parseIceServers,
   preferOpusResilientSdp,
+  shouldTriggerAudioRenegotiation,
 } from "./webrtcHelpers";
 
 const ICE_SERVERS = parseIceServers(import.meta.env.VITE_ICE_SERVERS);
@@ -42,6 +44,8 @@ export default function useWebRTC({
   const joinFallbackTimersRef = useRef({});
   const retryTimersRef = useRef({});
   const iceRestartTimersRef = useRef({});
+  const makingOfferRef = useRef({});
+  const initialOfferPendingRef = useRef({});
   const prevStatsRef = useRef({});
   const userIdRef = useRef(userName || `user-${Date.now()}`);
 
@@ -120,12 +124,15 @@ export default function useWebRTC({
       pc.onicecandidate = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
+      pc.onnegotiationneeded = null;
       pc.close();
       delete peerConnectionsRef.current[peerId];
     }
     delete iceQueueRef.current[peerId];
     delete peerStreamsRef.current[peerId];
     delete prevStatsRef.current[peerId];
+    delete makingOfferRef.current[peerId];
+    delete initialOfferPendingRef.current[peerId];
 
     setPeers((prev) => {
       const p = { ...prev };
@@ -133,6 +140,45 @@ export default function useWebRTC({
       return p;
     });
   };
+
+  const negotiateWithPeer = useCallback(async (peerId, pc, { iceRestart = false } = {}) => {
+    if (
+      !pc ||
+      peerConnectionsRef.current[peerId] !== pc ||
+      pc.signalingState === "closed" ||
+      makingOfferRef.current[peerId] ||
+      wsRef.current?.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    if (!iceRestart && pc.signalingState !== "stable") return;
+
+    makingOfferRef.current[peerId] = true;
+    try {
+      const rawOffer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      const offer = {
+        type: rawOffer.type,
+        sdp: preferOpusResilientSdp(rawOffer.sdp),
+      };
+      if (peerConnectionsRef.current[peerId] !== pc || pc.signalingState === "closed") return;
+      await pc.setLocalDescription(offer);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: "offer",
+            target: peerId,
+            sdp: pc.localDescription || offer,
+          }),
+        );
+      }
+    } catch (err) {
+      if (peerConnectionsRef.current[peerId] === pc) {
+        console.warn(`[WebRTC] Negotiation${iceRestart ? " (ICE restart)" : ""} failed for ${peerId}:`, err?.name || err);
+      }
+    } finally {
+      delete makingOfferRef.current[peerId];
+    }
+  }, []);
 
   const createPeerConnection = (peerId, shouldCreateOffer) => {
     // Clean up any existing connection for this peer
@@ -142,6 +188,8 @@ export default function useWebRTC({
       old.ontrack = null;
       old.onicecandidate = null;
       old.onconnectionstatechange = null;
+      old.oniceconnectionstatechange = null;
+      old.onnegotiationneeded = null;
       old.close();
       delete peerConnectionsRef.current[peerId];
     }
@@ -150,6 +198,18 @@ export default function useWebRTC({
     peerConnectionsRef.current[peerId] = pc;
     iceQueueRef.current[peerId] = [];
     peerStreamsRef.current[peerId] = new MediaStream();
+
+    // Handle subsequent renegotiations cleanly (e.g., track added after initial SDP or ICE restart)
+    pc.onnegotiationneeded = () => {
+      if (
+        !isCurrentPC(peerId, pc) ||
+        pc.signalingState !== "stable" ||
+        initialOfferPendingRef.current[peerId]
+      ) {
+        return;
+      }
+      void negotiateWithPeer(peerId, pc);
+    };
 
     // Always add audio + video transceivers on the offerer side.
     // This ensures the SDP always has media sections, so replaceTrack()
@@ -205,11 +265,12 @@ export default function useWebRTC({
           iceRestartTimersRef.current[peerId] = setTimeout(() => {
             delete iceRestartTimersRef.current[peerId];
             if (!isCurrentPC(peerId, pc) || pc.signalingState === "closed") return;
-            if (pc.iceConnectionState === "disconnected" && typeof pc.restartIce === "function") {
-              console.warn(`[WebRTC] ICE disconnected for ${peerId}, triggering ICE restart`);
-              try {
-                pc.restartIce();
-              } catch { /* ignore */ }
+            if (pc.iceConnectionState === "disconnected") {
+              console.warn(`[WebRTC] ICE disconnected for ${peerId}, sending ICE restart offer`);
+              if (typeof pc.restartIce === "function") {
+                try { pc.restartIce(); } catch { /* ignore */ }
+              }
+              void negotiateWithPeer(peerId, pc, { iceRestart: true });
             }
           }, 3000);
         }
@@ -226,17 +287,22 @@ export default function useWebRTC({
         // Bind any live local tracks that finished acquiring after initial SDP exchange
         const localStream = getLocalStreamRef.current?.();
         if (localStream && pc.signalingState !== "closed") {
+          let needsRenegotiation = false;
           for (const track of localStream.getTracks()) {
             if (track.readyState !== "live") continue;
             const tr = pc
               .getTransceivers()
               .find((t) => t.receiver?.track?.kind === track.kind && !t.sender.track);
             if (tr) {
-              if (tr.direction === "recvonly" || tr.direction === "inactive") {
+              if (shouldTriggerAudioRenegotiation(tr, track)) {
                 tr.direction = "sendrecv";
+                needsRenegotiation = true;
               }
               tr.sender.replaceTrack(track).catch(console.error);
             }
+          }
+          if (needsRenegotiation && pc.signalingState === "stable") {
+            void negotiateWithPeer(peerId, pc);
           }
         }
 
@@ -267,6 +333,7 @@ export default function useWebRTC({
     };
 
     if (shouldCreateOffer) {
+      initialOfferPendingRef.current[peerId] = true;
       (async () => {
         try {
           const stream = await waitForStream();
@@ -288,6 +355,7 @@ export default function useWebRTC({
           if (!isCurrentPC(peerId, pc) || pc.signalingState === "closed")
             return;
 
+          makingOfferRef.current[peerId] = true;
           const rawOffer = await pc.createOffer();
           const offer = {
             type: rawOffer.type,
@@ -312,6 +380,11 @@ export default function useWebRTC({
           if (isCurrentPC(peerId, pc)) {
             console.error("[WebRTC] Error creating offer for", peerId, err);
           }
+        } finally {
+          if (isCurrentPC(peerId, pc)) {
+            delete initialOfferPendingRef.current[peerId];
+            delete makingOfferRef.current[peerId];
+          }
         }
       })();
     }
@@ -332,6 +405,7 @@ export default function useWebRTC({
       pc.onicecandidate = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
+      pc.onnegotiationneeded = null;
       pc.close();
     });
 
@@ -339,6 +413,8 @@ export default function useWebRTC({
     peerStreamsRef.current = {};
     iceQueueRef.current = {};
     prevStatsRef.current = {};
+    makingOfferRef.current = {};
+    initialOfferPendingRef.current = {};
     setPeers({});
   }, []);
 
@@ -349,7 +425,7 @@ export default function useWebRTC({
     reconnectTimer.current = null;
     const previous = wsRef.current;
     wsRef.current = null;
-    previous?.close();
+    previous?.close(1000, "Reconnecting");
 
     const attempt = ++connectionAttempt.current;
     let ticket;
@@ -624,11 +700,12 @@ export default function useWebRTC({
   useEffect(() => {
     const handleOnline = () => {
       if (!roomId) return;
-      Object.values(peerConnectionsRef.current).forEach((pc) => {
-        if (pc.signalingState !== "closed" && typeof pc.restartIce === "function") {
-          try {
-            pc.restartIce();
-          } catch { /* ignore */ }
+      Object.entries(peerConnectionsRef.current).forEach(([peerId, pc]) => {
+        if (pc.signalingState !== "closed") {
+          if (typeof pc.restartIce === "function") {
+            try { pc.restartIce(); } catch { /* ignore */ }
+          }
+          void negotiateWithPeer(peerId, pc, { iceRestart: true });
         }
       });
       if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
@@ -638,7 +715,7 @@ export default function useWebRTC({
     };
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
-  }, [roomId, connect]);
+  }, [roomId, connect, negotiateWithPeer]);
 
   // Periodic WebRTC stats monitor + adaptive video encoding (prioritizes voice intelligibility)
   useEffect(() => {
@@ -663,9 +740,6 @@ export default function useWebRTC({
         try {
           const stats = await pc.getStats();
           let rttMs = null;
-          let jitterMs = null;
-          let audioPacketsReceived = 0;
-          let audioPacketsLost = 0;
           let bytesSent = 0;
 
           stats.forEach((report) => {
@@ -676,21 +750,22 @@ export default function useWebRTC({
               typeof report.currentRoundTripTime === "number"
             ) {
               rttMs = report.currentRoundTripTime * 1000;
-            } else if (report.type === "inbound-rtp" && report.kind === "audio") {
-              if (typeof report.jitter === "number") {
-                jitterMs = report.jitter * 1000;
-              }
-              audioPacketsReceived += Number(report.packetsReceived || 0);
-              audioPacketsLost += Number(report.packetsLost || 0);
             } else if (report.type === "outbound-rtp") {
               bytesSent += Number(report.bytesSent || 0);
             }
           });
+          const {
+            audioPacketsReceived,
+            audioBytesReceived,
+            audioPacketsLost,
+            jitterMs,
+          } = extractInboundAudioStats(stats);
 
           const now = Date.now();
           const prev = prevStatsRef.current[peerId];
           let packetLossPct = null;
           let bitrateKbps = 0;
+          let audioReceiving = audioPacketsReceived > 0;
 
           if (prev && now > prev.ts) {
             const elapsedSec = (now - prev.ts) / 1000;
@@ -700,11 +775,13 @@ export default function useWebRTC({
             if (dTotal > 0) packetLossPct = (dLost / dTotal) * 100;
             const dBytes = Math.max(0, bytesSent - prev.bytesSent);
             bitrateKbps = ((dBytes * 8) / 1000) / elapsedSec;
+            audioReceiving = dReceived > 0 || audioPacketsReceived > 0;
           }
 
           prevStatsRef.current[peerId] = {
             ts: now,
             audioPacketsReceived,
+            audioBytesReceived,
             audioPacketsLost,
             bytesSent,
           };
@@ -717,10 +794,15 @@ export default function useWebRTC({
           });
           perPeer[peerId] = {
             level,
+            connectionState: pc.connectionState || "new",
+            iceConnectionState: pc.iceConnectionState || "new",
             rttMs: rttMs !== null ? Math.round(rttMs) : null,
             jitterMs: jitterMs !== null ? Math.round(jitterMs * 10) / 10 : null,
             packetLossPct: packetLossPct !== null ? Math.round(packetLossPct * 10) / 10 : null,
             bitrateKbps: Math.round(bitrateKbps),
+            audioPacketsReceived,
+            audioBytesReceived,
+            audioReceiving,
           };
 
           // Apply adaptive video encoding caps to preserve audio under congestion or large rooms
@@ -797,26 +879,30 @@ export default function useWebRTC({
           );
 
       if (transceiver && transceiver.sender) {
-        transceiver.sender.replaceTrack(newTrack).catch(console.error);
-        // Ensure direction allows sending when adding a track
-        if (
-          newTrack &&
-          (transceiver.direction === "recvonly" ||
-            transceiver.direction === "inactive")
-        ) {
+        const needsRenegotiation = shouldTriggerAudioRenegotiation(transceiver, newTrack);
+        if (needsRenegotiation) {
           transceiver.direction = "sendrecv";
         }
+        transceiver.sender
+          .replaceTrack(newTrack)
+          .then(() => {
+            if (needsRenegotiation && pc.signalingState === "stable") {
+              void negotiateWithPeer(peerId, pc);
+            }
+          })
+          .catch((err) => console.warn(`[WebRTC] replaceTrack(${kind}) failed for ${peerId}:`, err));
       } else if (newTrack) {
-        // Fallback: no transceiver found (shouldn't happen with the
-        // addTransceiver approach, but handle gracefully).
         console.warn(
-          `[WebRTC] No transceiver for ${kind} on peer ${peerId}, adding track directly`,
+          `[WebRTC] No transceiver for ${kind} on peer ${peerId}, adding track and renegotiating`,
         );
         const stream = getLocalStreamRef.current?.();
         pc.addTrack(newTrack, stream || new MediaStream([newTrack]));
+        if (pc.signalingState === "stable") {
+          void negotiateWithPeer(peerId, pc);
+        }
       }
     });
-  }, []);
+  }, [negotiateWithPeer]);
 
   const sendMessage = useCallback((type, payload) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {

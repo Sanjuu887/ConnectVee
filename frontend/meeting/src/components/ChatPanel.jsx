@@ -64,12 +64,12 @@ export default function ChatPanel({ messages, onSend, onClose, onCollapse, displ
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+        className="flex items-center justify-between px-4 h-12 border-b shrink-0"
         style={{ borderColor: "var(--cv-border)" }}
       >
         <div className="flex items-center gap-2">
           <MessageSquare size={15} style={{ color: "var(--cv-accent)" }} />
-          <span className="cv-display text-[13.5px] font-semibold">Meeting Chat</span>
+          <span className="cv-display text-[13.5px] font-semibold">Chat</span>
         </div>
         <div className="flex items-center gap-1">
           {onCollapse && (

@@ -4,14 +4,17 @@ import {
   DEFAULT_ICE_SERVERS,
   aggregateRoomQuality,
   buildAudioCaptureConstraints,
+  buildAudioTrackSignature,
   classifyNetworkQuality,
   computeVideoEncodingParams,
   decideOfferAction,
+  extractInboundAudioStats,
   extractLiveAudioTracks,
   isRemoteVideoLive,
   mergePeerTrack,
   parseIceServers,
   preferOpusResilientSdp,
+  shouldTriggerAudioRenegotiation,
 } from "./webrtcHelpers.js";
 
 function fakeStream(initialTracks = []) {
@@ -174,4 +177,50 @@ test("parseIceServers validates optional TURN/STUN JSON and falls back cleanly",
     { urls: ["turn:turn.example.com:3478?transport=udp"], username: "u", credential: "p" },
   ];
   assert.deepEqual(parseIceServers(JSON.stringify(custom)), custom);
+});
+
+test("buildAudioTrackSignature stays stable across ordering/duplicates and ignores ended/video tracks", () => {
+  const s1 = fakeStream([
+    { id: "a2", kind: "audio", readyState: "live" },
+    { id: "a1", kind: "audio", readyState: "live" },
+    { id: "a1", kind: "audio", readyState: "live" },
+    { id: "dead", kind: "audio", readyState: "ended" },
+    { id: "v1", kind: "video", readyState: "live" },
+  ]);
+  const s2 = fakeStream([
+    { id: "a1", kind: "audio", readyState: "live" },
+    { id: "a2", kind: "audio", readyState: "live" },
+  ]);
+  assert.equal(buildAudioTrackSignature(s1), "a1|a2");
+  assert.equal(buildAudioTrackSignature(s1), buildAudioTrackSignature(s2));
+  assert.equal(buildAudioTrackSignature(null), "");
+});
+
+test("shouldTriggerAudioRenegotiation requests renegotiation for missing or non-sending transceivers", () => {
+  const track = { id: "a1", kind: "audio" };
+  assert.equal(shouldTriggerAudioRenegotiation(null, track), true);
+  assert.equal(shouldTriggerAudioRenegotiation({ direction: "recvonly" }, track), true);
+  assert.equal(shouldTriggerAudioRenegotiation({ direction: "inactive" }, track), true);
+  assert.equal(shouldTriggerAudioRenegotiation({ direction: "sendrecv" }, track), false);
+  assert.equal(shouldTriggerAudioRenegotiation({ direction: "sendonly" }, track), false);
+  assert.equal(shouldTriggerAudioRenegotiation({ direction: "recvonly" }, null), false);
+});
+
+test("extractInboundAudioStats sums audio RTP packets, bytes, loss, and jitter across reports", () => {
+  const stats = [
+    { type: "inbound-rtp", kind: "video", packetsReceived: 999, bytesReceived: 99999 },
+    { type: "inbound-rtp", kind: "audio", packetsReceived: 120, bytesReceived: 18400, packetsLost: 2, jitter: 0.015 },
+    { type: "inbound-rtp", kind: "audio", packetsReceived: 30, bytesReceived: 4200, packetsLost: 1, jitter: 0.02 },
+  ];
+  const res = extractInboundAudioStats(stats);
+  assert.equal(res.audioPacketsReceived, 150);
+  assert.equal(res.audioBytesReceived, 22600);
+  assert.equal(res.audioPacketsLost, 3);
+  assert.equal(res.jitterMs, 20);
+  assert.deepEqual(extractInboundAudioStats(null), {
+    audioPacketsReceived: 0,
+    audioBytesReceived: 0,
+    audioPacketsLost: 0,
+    jitterMs: null,
+  });
 });

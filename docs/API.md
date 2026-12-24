@@ -30,8 +30,9 @@ FastAPI publishes interactive OpenAPI schemas at `http://localhost:8000/docs`. I
 | `POST /room/{room_id}/collaboration-respond` | Member credential | Accept or decline a room collaboration invitation |
 | `POST /room/{room_id}/collaboration-access` | Host Bearer | Grant or revoke participant collaboration access |
 | `POST /room/{room_id}/collaboration-verify` | Bridge secret | Internal endpoint for Collaboration workspace ticket verification |
-| `POST /room/{room_id}/speech-audio` | Member credential | Bounded 16 kHz mono PCM16 WAV fallback transcription (`audio/wav`) |
-| `WS /ws?room_id=...&ticket=...` | One-use WS ticket | WebRTC offer/answer/ICE relay, `room-users`/`user-joined`, `media-update`, `host-mute-all`, recording consent, `speech`, `inclusive-sign-caption`, `chat-message`, `emoji-reaction`, and collaboration state events |
+| `POST /room/{room_id}/speech-audio` | Member credential | Bounded 16 kHz mono PCM16 WAV fallback transcription (`audio/wav`; supports English, Indic, and major global BCP-47 locales) |
+| `POST /room/{room_id}/translate-caption` | Connected member | Optional text-only live caption translation via Groq LLM (`503` when `GROQ_API_KEY` is unset; preserves original transcript) |
+| `WS /ws?room_id=...&ticket=...` | One-use WS ticket | WebRTC offer/answer/ICE relay, `room-users`/`user-joined`, `media-update`, `host-mute-all`, recording consent, `speech` (with validated `isFinal`, `utteranceId`, `language`, `languageSource`, `serverTs`), `inclusive-sign-caption`, `chat-message`, `emoji-reaction`, and collaboration state events |
 
 ### Inclusive Mode (`backend/routes/inclusive.py`)
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Copy,
   Check,
@@ -7,21 +7,27 @@ import {
   Moon,
   MoreHorizontal,
   FolderLock,
-  Radio,
   Wifi,
   WifiOff,
-  Clock,
   Accessibility,
   Sparkles,
   LayoutDashboard,
   ShieldCheck,
   ChevronDown,
   RotateCcw,
+  Settings,
 } from "lucide-react";
 import { useTheme } from "../features/theme.jsx";
 import { ConnectVeeEmblem } from "./ConnectVeeLoader";
 
-export default function TopBar({
+function formatDuration(s) {
+  const h = String(Math.floor(s / 3600)).padStart(2, "0");
+  const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const sec = String(s % 60).padStart(2, "0");
+  return s >= 3600 ? `${h}:${m}:${sec}` : `${m}:${sec}`;
+}
+
+const TopBar = memo(function TopBar({
   isRecording,
   recordingActive = false,
   recordingConsent = null,
@@ -98,12 +104,14 @@ export default function TopBar({
       const uemail = params.get("uemail");
 
       if (uinitials || uname) {
-        const userData = {
-          displayName: uname || "",
-          email: uemail || "",
-          initials: uinitials || "",
-        };
-        localStorage.setItem("connectvee_user", JSON.stringify(userData));
+        localStorage.setItem(
+          "connectvee_user",
+          JSON.stringify({
+            displayName: uname || "",
+            email: uemail || "",
+            initials: uinitials || "",
+          }),
+        );
         if (uinitials) return uinitials;
         const parts = (uname || "").trim().split(/\s+/);
         const f = parts[0]?.[0] || "";
@@ -123,353 +131,315 @@ export default function TopBar({
     }
   }, []);
 
-  const fmt = (s) => {
-    const h = String(Math.floor(s / 3600)).padStart(2, "0");
-    const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
-    const sec = String(s % 60).padStart(2, "0");
-    return `${h}:${m}:${sec}`;
-  };
-
-  const toggleIntel = (feature) => {
-    onSelectFeature?.(feature);
-  };
-
   const votes = recordingConsent?.votes || {};
   const voteEntries = Object.entries(votes);
   const consentedCount = voteEntries.filter(([, vote]) => vote === true).length;
   const myVote = peerId ? votes[peerId] : undefined;
 
+  const netLevel = !connected ? "offline" : networkQuality?.level || "good";
+  const netColor =
+    netLevel === "good"
+      ? "var(--cv-emerald)"
+      : netLevel === "fair" || !connected
+        ? "var(--cv-amber)"
+        : "var(--cv-danger)";
+  const netLabel = !connected
+    ? reconnecting
+      ? "Reconnecting"
+      : "Connecting"
+    : netLevel === "offline"
+      ? "Disconnected"
+      : netLevel === "good"
+        ? "Good"
+        : netLevel === "fair"
+          ? "Fair"
+          : "Poor";
+  const netMetrics = [];
+  if (typeof networkQuality?.rttMs === "number") netMetrics.push(`RTT ${networkQuality.rttMs}ms`);
+  if (typeof networkQuality?.jitterMs === "number") netMetrics.push(`Jitter ${networkQuality.jitterMs}ms`);
+  if (typeof networkQuality?.packetLossPct === "number") netMetrics.push(`Loss ${networkQuality.packetLossPct}%`);
+  const netTitle = netMetrics.length > 0 ? `Network: ${netLabel} (${netMetrics.join(" · ")})` : `Network: ${netLabel}`;
+
+  const toolItems = [
+    {
+      key: "inclusive",
+      icon: Accessibility,
+      label: "Inclusive Mode",
+      shortLabel: "Inclusive",
+      active: Boolean(inclusiveMode || inclusiveActive),
+      onClick: onToggleInclusive,
+    },
+    {
+      key: "assistant",
+      icon: Sparkles,
+      label: "AI Assistant",
+      shortLabel: "AI",
+      active: Boolean(openPanels.assistant || activeFeature === "AI Assistant"),
+      onClick: () => onSelectFeature?.("AI Assistant"),
+    },
+    {
+      key: "collaboration",
+      icon: LayoutDashboard,
+      label: "Collaboration",
+      shortLabel: "Collab",
+      active: Boolean(openPanels.collaboration || activeFeature === "Collaboration"),
+      onClick: () => onSelectFeature?.("Collaboration"),
+    },
+    {
+      key: "rewind",
+      icon: RotateCcw,
+      label: "ReLive Rewind",
+      shortLabel: "Rewind",
+      active: Boolean(rewindOpen || openPanels.rewind || activeFeature === "Rewind"),
+      onClick: () => onSelectFeature?.("Rewind"),
+    },
+  ];
+
   return (
     <header
-      className="flex items-center justify-between gap-2 sm:gap-3 h-[58px] px-3 sm:px-5 border-b shrink-0 z-[60] relative backdrop-blur-xl transition-colors"
+      className="flex items-center justify-between gap-3 h-14 px-3.5 sm:px-5 border-b shrink-0 z-[60] relative"
       style={{
-        background: "var(--cv-glass)",
+        background: "var(--cv-bg-elevated)",
         borderColor: "var(--cv-border)",
         color: "var(--cv-text)",
       }}
     >
-      {/* Left — ConnectVee Emblem, Meeting Title, Invite, LIVE/Recording & Compact Consent, Duration, Participants */}
-      <div className="flex items-center gap-2 min-w-0">
-        <ConnectVeeEmblem darkSurface={isDark} size={23} showWordmark={false} />
+      {/* Left: Brand, Title, Quiet Metadata */}
+      <div className="flex items-center gap-2.5 min-w-0">
+        <ConnectVeeEmblem darkSurface={isDark} size={22} showWordmark={false} />
 
-        <h1 className="cv-display text-[13.5px] sm:text-[15px] font-semibold truncate max-w-[96px] sm:max-w-[170px]">
-          {meetingName || "ConnectVee Meeting"}
-        </h1>
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="cv-display text-sm sm:text-[15px] font-semibold tracking-tight truncate max-w-[120px] sm:max-w-[210px]">
+            {meetingName || "ConnectVee Meeting"}
+          </h1>
 
-        {roomId && (
-          <button
-            type="button"
-            onClick={copyMeetingLink}
-            title="Copy invite link"
-            className="hidden xl:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] cursor-pointer transition-all duration-150 hover:border-[var(--cv-border-strong)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
-            style={{
-              background: "var(--cv-surface-muted)",
-              borderColor: linkCopied ? "var(--cv-emerald)" : "var(--cv-border)",
-              color: linkCopied ? "var(--cv-emerald)" : "var(--cv-text-muted)",
-            }}
-          >
-            <code className="cv-mono">{roomId}</code>
-            {linkCopied ? <Check size={11} /> : <Copy size={11} />}
-            <span>{linkCopied ? "Copied" : "Copy Invite"}</span>
-          </button>
-        )}
+          {roomId && (
+            <button
+              type="button"
+              onClick={copyMeetingLink}
+              title={linkCopied ? "Invite link copied" : `Copy invite link (${roomId})`}
+              className="hidden xl:inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-[11px] cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+              style={{
+                color: linkCopied ? "var(--cv-emerald)" : "var(--cv-text-muted)",
+              }}
+            >
+              <code className="cv-mono">{roomId}</code>
+              {linkCopied ? <Check size={12} /> : <Copy size={12} />}
+            </button>
+          )}
+        </div>
 
-        {/* Live / Recording Indicator */}
-        {isRecording || recordingActive ? (
+        <span aria-hidden="true" className="hidden md:block h-4 w-px bg-[var(--cv-border-strong)] shrink-0" />
+
+        {/* Quiet Call Metadata: Duration · Count · Connection */}
+        <div className="hidden md:flex items-center gap-3 text-[11.5px] text-[var(--cv-text-muted)] shrink-0">
+          <span className="cv-mono tabular-nums" title="Meeting duration">
+            {formatDuration(meetingSeconds)}
+          </span>
+          <span className="inline-flex items-center gap-1 tabular-nums" title="Participants in meeting">
+            <Users size={12} />
+            {(peerCount || 0) + 1}
+          </span>
           <span
             role="status"
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[10.5px] font-semibold shrink-0"
+            aria-label={netTitle}
+            title={netTitle}
+            className="inline-flex items-center gap-1"
+            style={{ color: netColor }}
+          >
+            {connected ? <Wifi size={12} /> : <WifiOff size={12} />}
+            <span className="hidden 2xl:inline text-[11px] font-medium">{netLabel}</span>
+          </span>
+        </div>
+
+        {/* Recording Badge (only when recording) */}
+        {(isRecording || recordingActive) && (
+          <span
+            role="status"
+            className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11px] font-semibold shrink-0"
             style={{
               background: "rgba(239, 68, 68, 0.14)",
-              borderColor: "rgba(239, 68, 68, 0.3)",
               color: "var(--cv-danger)",
             }}
           >
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-65" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
-            </span>
-            <span className="cv-mono tabular-nums">REC {fmt(recordingSeconds)}</span>
-          </span>
-        ) : (
-          <span
-            role="status"
-            className="hidden sm:inline-flex items-center gap-1 h-7 px-2.5 rounded-full border cv-mono text-[10px] font-semibold shrink-0"
-            style={{
-              background: connected ? "var(--cv-accent-soft)" : "rgba(217, 119, 6, 0.14)",
-              borderColor: connected ? "var(--cv-border-strong)" : "rgba(217, 119, 6, 0.3)",
-              color: connected ? "var(--cv-accent)" : "var(--cv-amber)",
-            }}
-          >
-            <Radio size={10} />
-            <span>{connected ? "LIVE" : "CONNECTING"}</span>
+            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+            <span className="cv-mono tabular-nums">REC {formatDuration(recordingSeconds)}</span>
           </span>
         )}
 
         {/* Compact Recording Consent Control */}
-        <div ref={consentRef} className="relative shrink-0">
-          {recordingConsent && connected ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setConsentOpen((v) => !v);
-                }}
-                aria-expanded={consentOpen}
-                aria-haspopup="dialog"
+        {recordingConsent && connected && (
+          <div ref={consentRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setConsentOpen((v) => !v);
+              }}
+              aria-expanded={consentOpen}
+              aria-haspopup="dialog"
+              aria-label="Recording consent"
+              title="Recording consent & participant status"
+              className="inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+              style={{
+                borderColor:
+                  myVote === true
+                    ? "rgba(16, 185, 129, 0.35)"
+                    : myVote === false
+                      ? "rgba(239, 68, 68, 0.35)"
+                      : "var(--cv-border-strong)",
+                color:
+                  myVote === true
+                    ? "var(--cv-emerald)"
+                    : myVote === false
+                      ? "var(--cv-danger)"
+                      : "var(--cv-text-muted)",
+              }}
+            >
+              <ShieldCheck size={12} className="shrink-0" />
+              <span className="hidden lg:inline">
+                {myVote === true ? "Consented" : myVote === false ? "Declined" : "Consent"}
+              </span>
+              <span className="cv-mono text-[10px] tabular-nums opacity-85">
+                {consentedCount}/{voteEntries.length}
+              </span>
+              <ChevronDown
+                size={11}
+                className={`transition-transform duration-150 ${consentOpen ? "rotate-180" : ""}`}
+              />
+            </button>
+
+            {consentOpen && (
+              <section
                 aria-label="Recording consent"
-                title="Recording consent & participant status"
-                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-medium cursor-pointer transition-all duration-150 hover:border-[var(--cv-border-strong)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+                className="cv-modal-enter absolute left-0 top-full mt-2 w-72 rounded-xl border p-3.5 z-[70] space-y-3"
                 style={{
-                  background:
-                    myVote === true
-                      ? "rgba(16, 185, 129, 0.12)"
-                      : myVote === false
-                        ? "rgba(239, 68, 68, 0.1)"
-                        : "var(--cv-surface-muted)",
-                  borderColor:
-                    myVote === true
-                      ? "rgba(16, 185, 129, 0.32)"
-                      : myVote === false
-                        ? "rgba(239, 68, 68, 0.28)"
-                        : "var(--cv-border)",
-                  color:
-                    myVote === true
-                      ? "var(--cv-emerald)"
-                      : myVote === false
-                        ? "var(--cv-danger)"
-                        : "var(--cv-text-muted)",
+                  background: "var(--cv-surface)",
+                  borderColor: "var(--cv-border-strong)",
+                  boxShadow: "var(--cv-shadow)",
+                  color: "var(--cv-text)",
                 }}
               >
-                <ShieldCheck size={12} className="shrink-0" />
-                <span className="hidden md:inline whitespace-nowrap">
-                  {myVote === true ? "Consented" : myVote === false ? "Declined" : "Consent"}
-                </span>
-                <span className="cv-mono text-[10px] opacity-85 tabular-nums">
-                  {consentedCount}/{voteEntries.length}
-                </span>
-                <ChevronDown
-                  size={11}
-                  className={`transition-transform duration-150 ${consentOpen ? "rotate-180" : ""}`}
-                />
-              </button>
-
-              {consentOpen && (
-                <section
-                  aria-label="Recording consent"
-                  className="cv-modal-enter absolute left-0 top-full mt-2 w-72 rounded-2xl border p-3.5 z-[70] shadow-2xl space-y-3"
-                  style={{
-                    background: "var(--cv-surface)",
-                    borderColor: "var(--cv-border-strong)",
-                    boxShadow: "var(--cv-shadow)",
-                    color: "var(--cv-text)",
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`w-2 h-2 rounded-full ${recordingActive ? "bg-red-500 animate-pulse" : "bg-current opacity-40"}`}
-                      />
-                      <span className="text-xs font-semibold">
-                        {recordingActive ? "Recording enabled" : "Recording off"}
-                      </span>
-                    </div>
-                    <span className="cv-mono text-[10.5px] text-[var(--cv-text-muted)] tabular-nums">
-                      {consentedCount}/{voteEntries.length} consented
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`w-2 h-2 rounded-full ${recordingActive ? "bg-red-500 animate-pulse" : "bg-current opacity-40"}`}
+                    />
+                    <span className="text-xs font-semibold">
+                      {recordingActive ? "Recording enabled" : "Recording off"}
                     </span>
                   </div>
+                  <span className="cv-mono text-[10.5px] text-[var(--cv-text-muted)] tabular-nums">
+                    {consentedCount}/{voteEntries.length}
+                  </span>
+                </div>
 
-                  <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-xl bg-[var(--cv-surface-muted)] border border-[var(--cv-border)]">
-                    <span className="text-[var(--cv-text-muted)]">Your consent</span>
-                    <strong
-                      className="font-semibold"
-                      style={{
-                        color:
-                          myVote === true
-                            ? "var(--cv-emerald)"
-                            : myVote === false
-                              ? "var(--cv-danger)"
-                              : "var(--cv-text)",
-                      }}
-                    >
-                      {myVote === true ? "Granted" : myVote === false ? "Declined" : "Pending"}
-                    </strong>
+                <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--cv-surface-muted)]">
+                  <span className="text-[var(--cv-text-muted)]">Your consent</span>
+                  <strong
+                    className="font-semibold"
+                    style={{
+                      color:
+                        myVote === true
+                          ? "var(--cv-emerald)"
+                          : myVote === false
+                            ? "var(--cv-danger)"
+                            : "var(--cv-text)",
+                    }}
+                  >
+                    {myVote === true ? "Granted" : myVote === false ? "Declined" : "Pending"}
+                  </strong>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onRecordingVote?.(true)}
+                    disabled={myVote === true}
+                    className="h-8 px-2.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Consent to recording
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRecordingVote?.(false)}
+                    className="h-8 px-2.5 rounded-lg text-[11px] font-medium bg-[var(--cv-surface-muted)] text-[var(--cv-text)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)] cursor-pointer"
+                  >
+                    {myVote === true ? "Withdraw consent" : "Decline recording"}
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[var(--cv-border)]">
+                  <div className="text-[10.5px] font-medium text-[var(--cv-text-muted)]">
+                    Participant consent
                   </div>
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onRecordingVote?.(true)}
-                      disabled={myVote === true}
-                      className="h-8 px-2.5 rounded-xl text-[11px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all duration-150 active:scale-[0.97]"
-                    >
-                      Consent to recording
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRecordingVote?.(false)}
-                      className="h-8 px-2.5 rounded-xl text-[11px] font-medium bg-[var(--cv-surface-muted)] text-[var(--cv-text)] border border-[var(--cv-border)] hover:bg-[var(--cv-surface-hover)] cursor-pointer transition-all duration-150 active:scale-[0.97]"
-                    >
-                      {myVote === true ? "Withdraw consent" : "Decline recording"}
-                    </button>
-                  </div>
-
-                  <div className="space-y-1.5 pt-1 border-t border-[var(--cv-border)]">
-                    <div className="text-[10.5px] font-medium text-[var(--cv-text-muted)]">
-                      Participant consent
-                    </div>
-                    <ul className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
-                      {voteEntries.map(([id, vote]) => (
-                        <li
-                          key={id}
-                          className="text-[11px] text-[var(--cv-text)] flex items-center justify-between gap-2 py-0.5"
+                  <ul className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                    {voteEntries.map(([id, vote]) => (
+                      <li key={id} className="text-[11px] flex items-center justify-between gap-2 py-0.5">
+                        <span className="truncate">{id === peerId ? "You" : participantNames[id] || id}</span>
+                        <span
+                          className="font-medium shrink-0"
+                          style={{
+                            color:
+                              vote === true
+                                ? "var(--cv-emerald)"
+                                : vote === false
+                                  ? "var(--cv-danger)"
+                                  : "var(--cv-text-muted)",
+                          }}
                         >
-                          <span className="truncate">{id === peerId ? "You" : participantNames[id] || id}</span>
-                          <span
-                            className="font-semibold shrink-0"
-                            style={{
-                              color:
-                                vote === true
-                                  ? "var(--cv-emerald)"
-                                  : vote === false
-                                    ? "var(--cv-danger)"
-                                    : "var(--cv-text-muted)",
-                            }}
-                          >
-                            {vote === true ? "Granted" : vote === false ? "Declined" : "Pending"}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="text-[10px] text-[var(--cv-text-subtle)] leading-snug pt-0.5">
-                      Participant-wise consent · Non-consenting media excluded
-                    </p>
-                  </div>
-                </section>
-              )}
-            </>
-          ) : (
-            <span
-              className="hidden lg:inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[10.5px]"
-              style={{
-                background: "var(--cv-surface-muted)",
-                borderColor: "var(--cv-border)",
-                color: "var(--cv-text-muted)",
-              }}
-              title="Waiting for room recording status"
-            >
-              <ShieldCheck size={11} />
-              <span>Rec sync</span>
-            </span>
-          )}
-        </div>
-
-        <div
-          className="hidden lg:inline-flex items-center gap-1 h-7 px-2.5 rounded-full border cv-mono text-[10.5px] tabular-nums"
-          style={{
-            background: "var(--cv-surface-muted)",
-            borderColor: "var(--cv-border)",
-            color: "var(--cv-text-muted)",
-          }}
-          title="Meeting duration"
-        >
-          <Clock size={11} />
-          <span>{fmt(meetingSeconds)}</span>
-        </div>
-
-        <div
-          className="hidden sm:inline-flex items-center gap-1 h-7 px-2.5 rounded-full border cv-mono text-[10.5px]"
-          style={{
-            background: "var(--cv-surface-muted)",
-            borderColor: "var(--cv-border)",
-            color: "var(--cv-text)",
-          }}
-          title="Participants in meeting"
-        >
-          <Users size={11} style={{ color: "var(--cv-accent)" }} />
-          <span>{(peerCount || 0) + 1}</span>
-        </div>
-
-        {(() => {
-          const level = !connected
-            ? "offline"
-            : networkQuality?.level || "good";
-          const color =
-            level === "good"
-              ? "var(--cv-emerald)"
-              : level === "fair"
-                ? "var(--cv-amber)"
-                : level === "poor"
-                  ? "var(--cv-danger)"
-                  : "var(--cv-amber)";
-          const label = !connected
-            ? reconnecting
-              ? "Reconnecting…"
-              : "Connecting…"
-            : level === "good"
-              ? "Good"
-              : level === "fair"
-                ? "Fair"
-                : "Poor";
-          const metrics = [];
-          if (typeof networkQuality?.rttMs === "number") metrics.push(`RTT ${networkQuality.rttMs}ms`);
-          if (typeof networkQuality?.jitterMs === "number") metrics.push(`Jitter ${networkQuality.jitterMs}ms`);
-          if (typeof networkQuality?.packetLossPct === "number") metrics.push(`Loss ${networkQuality.packetLossPct}%`);
-          const title = metrics.length > 0 ? `Network: ${label} (${metrics.join(" · ")})` : `Network: ${label}`;
-          return (
-            <div
-              role="status"
-              aria-label={title}
-              className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-full border cv-mono text-[10px] font-medium shrink-0"
-              style={{
-                background: "var(--cv-surface-muted)",
-                borderColor: level === "poor" ? "rgba(239, 68, 68, 0.35)" : "var(--cv-border)",
-                color,
-              }}
-              title={title}
-            >
-              {connected ? <Wifi size={11} className={level === "poor" ? "animate-pulse" : ""} /> : <WifiOff size={11} className="animate-pulse" />}
-              <span className="hidden xl:inline">{label}</span>
-            </div>
-          );
-        })()}
+                          {vote === true ? "Granted" : vote === false ? "Declined" : "Pending"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[10px] text-[var(--cv-text-subtle)] leading-snug pt-0.5">
+                    Non-consenting participants are excluded from saved recordings.
+                  </p>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Upper-Right — Prominent ConnectVee Intelligence Group + Theme & More */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Right: Feature Tools (grouped cleanly, overflow on mobile) + Theme + Profile/Menu */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <nav
-          aria-label="ConnectVee Intelligence"
-          className="flex items-center gap-1.5 px-2 py-1 rounded-full border shadow-xs"
+          aria-label="Meeting tools"
+          className="hidden sm:flex items-center p-0.5 rounded-lg border"
           style={{
-            background: isDark ? "rgba(56, 189, 248, 0.16)" : "rgba(255, 255, 255, 0.72)",
-            borderColor: "var(--cv-border-strong)",
+            background: "var(--cv-surface)",
+            borderColor: "var(--cv-border)",
           }}
         >
-          <IntelligenceButton
-            icon={Accessibility}
-            label="Inclusive Mode"
-            active={Boolean(inclusiveMode || inclusiveActive)}
-            onClick={onToggleInclusive}
-          />
-          <IntelligenceButton
-            icon={Sparkles}
-            label="AI Assistant"
-            active={Boolean(openPanels.assistant || activeFeature === "AI Assistant")}
-            onClick={() => toggleIntel("AI Assistant")}
-          />
-          <IntelligenceButton
-            icon={LayoutDashboard}
-            label="Collaboration"
-            active={Boolean(openPanels.collaboration || activeFeature === "Collaboration")}
-            onClick={() => toggleIntel("Collaboration")}
-          />
-          <IntelligenceButton
-            icon={RotateCcw}
-            label="Rewind"
-            active={Boolean(rewindOpen || openPanels.rewind || activeFeature === "Rewind")}
-            onClick={() => toggleIntel("Rewind")}
-          />
+          {toolItems.map((item) => {
+            const IconComp = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={item.onClick}
+                aria-pressed={item.active}
+                aria-label={item.label}
+                title={item.label}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11.5px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+                style={
+                  item.active
+                    ? {
+                        background: "var(--cv-accent)",
+                        color: "var(--cv-accent-contrast)",
+                      }
+                    : {
+                        color: "var(--cv-text-muted)",
+                      }
+                }
+              >
+                <IconComp size={13.5} strokeWidth={1.9} className="shrink-0" />
+                <span className="hidden lg:inline whitespace-nowrap">{item.shortLabel}</span>
+              </button>
+            );
+          })}
         </nav>
 
         <button
@@ -477,14 +447,13 @@ export default function TopBar({
           onClick={toggleTheme}
           aria-label={`Switch to ${isDark ? "light" : "dark"} theme`}
           title={`Switch to ${isDark ? "light" : "dark"} theme`}
-          className="w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer transition-all duration-150 hover:bg-[var(--cv-surface-hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+          className="w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
           style={{
-            background: "var(--cv-surface)",
-            borderColor: "var(--cv-border-strong)",
-            color: "var(--cv-text)",
+            borderColor: "var(--cv-border)",
+            color: "var(--cv-text-muted)",
           }}
         >
-          {isDark ? <Sun size={14} style={{ color: "var(--cv-accent)" }} /> : <Moon size={14} />}
+          {isDark ? <Sun size={14} /> : <Moon size={14} />}
         </button>
 
         <div ref={menuRef} className="relative">
@@ -497,19 +466,18 @@ export default function TopBar({
             aria-label="More meeting options"
             aria-expanded={menuOpen}
             aria-haspopup="menu"
-            className="inline-flex items-center gap-1 h-8 pl-2 pr-1 rounded-full border cursor-pointer transition-all duration-150 hover:bg-[var(--cv-surface-hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
+            className="inline-flex items-center gap-1.5 h-8 pl-2 pr-1.5 rounded-lg border cursor-pointer hover:bg-[var(--cv-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
             style={{
-              background: "var(--cv-surface)",
-              borderColor: "var(--cv-border-strong)",
-              color: "var(--cv-text)",
+              borderColor: "var(--cv-border)",
+              color: "var(--cv-text-muted)",
             }}
           >
-            <MoreHorizontal size={14} />
+            <MoreHorizontal size={15} />
             <span
-              className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold"
+              className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-semibold"
               style={{
-                background: "var(--cv-accent)",
-                color: "var(--cv-accent-contrast)",
+                background: "var(--cv-accent-soft)",
+                color: "var(--cv-accent)",
               }}
             >
               {userInitials}
@@ -520,13 +488,41 @@ export default function TopBar({
             <div
               role="menu"
               aria-label="Meeting options"
-              className="cv-modal-enter absolute right-0 top-full mt-2 w-60 rounded-2xl border p-2 z-[70] space-y-1 shadow-2xl"
+              className="cv-modal-enter absolute right-0 top-full mt-2 w-60 rounded-xl border p-1.5 z-[70] space-y-0.5"
               style={{
                 background: "var(--cv-surface)",
                 borderColor: "var(--cv-border-strong)",
                 boxShadow: "var(--cv-shadow)",
               }}
             >
+              {/* Mobile-only overflow tools */}
+              <div className="sm:hidden pb-1 mb-1 border-b border-[var(--cv-border)] space-y-0.5">
+                {toolItems.map((item) => {
+                  const IconComp = item.icon;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        item.onClick?.();
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-left cursor-pointer hover:bg-[var(--cv-surface-hover)]"
+                      style={{ color: item.active ? "var(--cv-accent)" : "var(--cv-text)" }}
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <IconComp size={14} />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.active && (
+                        <span className="text-[10px] font-semibold uppercase">Active</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
                 role="menuitem"
@@ -534,15 +530,15 @@ export default function TopBar({
                   copyMeetingLink?.();
                   setMenuOpen(false);
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-left cursor-pointer hover:bg-[var(--cv-surface-hover)] transition-colors"
-                style={{ background: "var(--cv-surface-muted)", color: "var(--cv-text)" }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left cursor-pointer hover:bg-[var(--cv-surface-hover)]"
+                style={{ color: "var(--cv-text)" }}
               >
                 {linkCopied ? (
                   <Check size={14} style={{ color: "var(--cv-emerald)" }} />
                 ) : (
-                  <Copy size={14} style={{ color: "var(--cv-accent)" }} />
+                  <Copy size={14} className="text-[var(--cv-text-muted)]" />
                 )}
-                <span>{linkCopied ? "Invite Link Copied" : "Copy Invite Link"}</span>
+                <span>{linkCopied ? "Invite link copied" : "Copy invite link"}</span>
               </button>
 
               {onOpenSettings && (
@@ -553,10 +549,11 @@ export default function TopBar({
                     setMenuOpen(false);
                     onOpenSettings();
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-left cursor-pointer hover:bg-[var(--cv-surface-hover)] transition-colors"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left cursor-pointer hover:bg-[var(--cv-surface-hover)]"
                   style={{ color: "var(--cv-text)" }}
                 >
-                  <span>Meeting Settings</span>
+                  <Settings size={14} className="text-[var(--cv-text-muted)]" />
+                  <span>Meeting settings</span>
                 </button>
               )}
 
@@ -567,11 +564,11 @@ export default function TopBar({
                   setMenuOpen(false);
                   onOpenLockerOptions?.();
                 }}
-                className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-[var(--cv-surface-hover)] transition-colors text-left"
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer hover:bg-[var(--cv-surface-hover)] text-left"
                 style={{ color: "var(--cv-text)" }}
               >
                 <span className="inline-flex items-center gap-2.5">
-                  <FolderLock size={14} style={{ color: "var(--cv-accent)" }} />
+                  <FolderLock size={14} className="text-[var(--cv-text-muted)]" />
                   <span>Smart Meeting Locker</span>
                 </span>
                 {openLockerAfterMeeting && (
@@ -586,35 +583,6 @@ export default function TopBar({
       </div>
     </header>
   );
-}
+});
 
-function IntelligenceButton({ icon, label, active, onClick }) {
-  const IconComp = icon;
-  const style = active
-    ? {
-        background: "var(--cv-accent)",
-        color: "var(--cv-accent-contrast)",
-        borderColor: "transparent",
-        boxShadow: "0 2px 10px var(--cv-accent-soft)",
-      }
-    : {
-        background: "var(--cv-surface-hover)",
-        color: "var(--cv-accent)",
-        borderColor: "var(--cv-border-strong)",
-      };
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={Boolean(active)}
-      aria-label={label}
-      title={label}
-      className="inline-flex items-center gap-1.5 h-7 px-2.5 sm:px-3 rounded-full border text-[11.5px] font-semibold transition-all duration-150 cursor-pointer hover:border-[var(--cv-accent)] hover:brightness-110 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cv-accent)]/50"
-      style={style}
-    >
-      <IconComp size={13.5} strokeWidth={2} className="shrink-0" />
-      <span className="hidden md:inline whitespace-nowrap">{label}</span>
-    </button>
-  );
-}
+export default TopBar;

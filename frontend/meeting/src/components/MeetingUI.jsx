@@ -56,6 +56,13 @@ import SignedSpeechSpeaker from "../features/inclusive/SignedSpeechSpeaker";
 import { startWavSpeechFallback } from "../features/inclusive/wavSpeechFallback";
 import { syncMeetingMicrophone } from "../features/meetingMicrophone";
 import {
+  detectCaptionLanguage,
+  isSupportedRecognitionLanguage,
+  normalizeCaptionText,
+  resolveRecognitionLocale,
+  upsertCaptionEntry,
+} from "../features/captions/captionEngine";
+import {
   BACKEND_URL,
   LOGIN_APP_URL,
   COLLAB_APP_URL,
@@ -236,7 +243,48 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const [signedCaption, setSignedCaption] = useState(null);
   const [signedAudioStatus, setSignedAudioStatus] = useState("Audible to peers · Active");
   const [avatarSpeech, setAvatarSpeech] = useState([]);
-  const [speechLanguage, setSpeechLanguage] = useState("en-US");
+  const [speechLanguage, setSpeechLanguageState] = useState(() => {
+    try {
+      const saved = localStorage.getItem("connectvee_speech_language");
+      return saved && isSupportedRecognitionLanguage(saved) ? saved : "en-US";
+    } catch {
+      return "en-US";
+    }
+  });
+  const [activeRecognitionLang, setActiveRecognitionLang] = useState(() =>
+    resolveRecognitionLocale("en-US", "en-US", typeof navigator !== "undefined" ? navigator.language : ""),
+  );
+  const [translationTarget, setTranslationTargetState] = useState(() => {
+    try {
+      return localStorage.getItem("connectvee_caption_translate") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [translationStatus, setTranslationStatus] = useState("");
+  const lastReliableLangRef = useRef(activeRecognitionLang);
+  const finalizedCaptionKeysRef = useRef(new Set());
+  const setSpeechLanguage = useCallback((nextLang) => {
+    if (!isSupportedRecognitionLanguage(nextLang)) {
+      setSpeechStatus(`Unsupported speech language: ${nextLang}`);
+      return;
+    }
+    setSpeechLanguageState(nextLang);
+    if (nextLang !== "auto") {
+      lastReliableLangRef.current = nextLang;
+      setActiveRecognitionLang(nextLang);
+    }
+    try {
+      localStorage.setItem("connectvee_speech_language", nextLang);
+    } catch { /* ignore */ }
+  }, []);
+  const setTranslationTarget = useCallback((nextTarget) => {
+    setTranslationTargetState(nextTarget);
+    setTranslationStatus("");
+    try {
+      localStorage.setItem("connectvee_caption_translate", nextTarget);
+    } catch { /* ignore */ }
+  }, []);
   const [speechStatus, setSpeechStatus] = useState("Waiting for microphone");
   const speechSequence = useRef(0);
   const speechControlRef = useRef(null);
@@ -599,21 +647,107 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
   const transcriptLinesRef = useRef([]);
   useEffect(() => {
     transcriptLinesRef.current = [];
+    finalizedCaptionKeysRef.current.clear();
     setMeetingTranscript([]);
     setChatMessages([]);
     setCaptionsList([]);
   }, [roomId]);
 
+  const translateCaptionEntry = useCallback(
+    async (entryId, text, sourceLang, targetLang) => {
+      if (!targetLang || !roomId || !text) return;
+      const sourceBase = String(sourceLang || "auto").split("-")[0].toLowerCase();
+      if (sourceBase === targetLang) return;
+      try {
+        const res = await roomFetch(roomId, "translate-caption", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: text.slice(0, 1000),
+            source_language: sourceBase || "auto",
+            target_language: targetLang,
+          }),
+        });
+        if (!res.ok) {
+          if (res.status === 503) {
+            setTranslationStatus("Translation unavailable (server translation key not configured). Showing original captions.");
+          } else if (res.status === 400) {
+            setTranslationStatus("Selected translation language pair is not supported. Showing original captions.");
+          }
+          return;
+        }
+        const data = await res.json();
+        const translatedText = typeof data?.translated_text === "string" ? data.translated_text.trim() : "";
+        if (!translatedText) return;
+        setTranslationStatus("");
+        setCaptionsList((prev) =>
+          prev.map((item) =>
+            item.id === entryId
+              ? { ...item, translatedText, translatedLang: targetLang.toUpperCase() }
+              : item,
+          ),
+        );
+      } catch {
+        setTranslationStatus("Translation temporarily unavailable. Showing original captions.");
+      }
+    },
+    [roomId],
+  );
+
   const appendTranscript = useCallback(
-    (senderId, text, name, direction = "speech") => {
-      if (typeof senderId !== "string" || typeof text !== "string" || !text.trim()) return;
+    (senderId, rawText, name, direction = "speech", meta = {}) => {
+      if (typeof senderId !== "string" || typeof rawText !== "string") return;
+      const text = normalizeCaptionText(rawText);
+      if (!text) return;
+      const isFinal = meta.isFinal !== false;
+      const utteranceId = meta.utteranceId ? String(meta.utteranceId) : null;
+      const serverTs = typeof meta.serverTs === "number" ? meta.serverTs : Date.now();
+      const language = meta.language || lastReliableLangRef.current || "en-US";
+      const languageSource = meta.languageSource || "selected";
+
       let speakerName = name || senderId;
       if (senderId === peerId) {
         speakerName = displayName || (isHost ? "Host" : "Guest");
       }
       const displaySpeaker = direction === "sign" ? `${speakerName} (signed)` : speakerName;
-      const now = new Date();
+      const now = new Date(serverTs);
       const timestamp = `[${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}]`;
+      const timeDisplay = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+      const captionId = ++speechSequence.current;
+      let shouldCommitFinal = isFinal;
+      if (isFinal && utteranceId) {
+        const key = `${senderId}:${utteranceId}`;
+        if (finalizedCaptionKeysRef.current.has(key)) {
+          shouldCommitFinal = false;
+        }
+      }
+
+      setCaptionsList((prev) =>
+        upsertCaptionEntry(
+          prev,
+          {
+            id: captionId,
+            senderId,
+            speaker: speakerName,
+            text,
+            direction,
+            time: timeDisplay,
+            serverTs,
+            isFinal,
+            utteranceId,
+            language,
+            languageSource,
+          },
+          finalizedCaptionKeysRef.current,
+        ),
+      );
+
+      if (!shouldCommitFinal) {
+        // Interim captions update the live bar only and never pollute saved transcripts or sign queues.
+        return;
+      }
+
       const line = `${timestamp} ${displaySpeaker}: ${text}`;
       transcriptLinesRef.current.push(line);
       if (
@@ -622,16 +756,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       ) {
         consentedTranscriptRef.current.push(line);
       }
-      const timeDisplay = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       setMeetingTranscript((prev) => [
         ...prev,
-        { speaker: displaySpeaker, text, time: timeDisplay },
+        { speaker: displaySpeaker, text, time: timeDisplay, language },
       ]);
-      const captionId = ++speechSequence.current;
-      setCaptionsList((prev) => [
-        ...prev.slice(-39),
-        { id: captionId, speaker: speakerName, text, direction, time: timeDisplay },
-      ]);
+
       const speakerKey = senderId === peerId ? "host" : senderId;
       setSpeakingPeers((prev) => ({ ...prev, [speakerKey]: true }));
       setTimeout(() => {
@@ -644,11 +773,14 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       }, 2500);
 
       if (direction === "speech") {
-        const caption = { id: captionId, text, speaker: speakerName };
+        const caption = { id: captionId, text, speaker: speakerName, language };
         setAvatarSpeech((previous) => [...previous.slice(-11), caption]);
+        if (translationTarget) {
+          void translateCaptionEntry(captionId, text, language, translationTarget);
+        }
       }
     },
-    [peerId, isHost, displayName],
+    [peerId, isHost, displayName, translationTarget, translateCaptionEntry],
   );
 
   useEffect(() => {
@@ -738,7 +870,13 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         // A new peer is asking for our current media state — reply directly
         sendMessage("media-update", { isVideoOff, isMuted, inclusiveMode, senderName: displayName });
       } else if (message.appType === "speech") {
-        appendTranscript(message.sender, message.text, message.senderName);
+        appendTranscript(message.sender, message.text, message.senderName, "speech", {
+          isFinal: message.isFinal !== false,
+          utteranceId: message.utteranceId,
+          language: message.language,
+          languageSource: message.languageSource,
+          serverTs: message.serverTs,
+        });
       } else if (message.appType === "inclusive-sign-caption") {
         if (typeof message.id === "string" && typeof message.text === "string") {
           setSignedCaption(message);
@@ -910,59 +1048,97 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     return () => clearInterval(iv);
   }, [permissionsGranted, connected]);
 
-  // Real active-speaker audio energy monitor across local & peer MediaStreams
+  // Persistent active-speaker audio energy monitor (single AudioContext; never tears down active peer audio)
+  const speakerCtxRef = useRef(null);
+  const speakerAnalysersRef = useRef(new Map());
+
   useEffect(() => {
-    if (!permissionsGranted) return;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-
-    let ctx;
-    const analysers = [];
-    const dataBufs = [];
-
-    const attachTrack = (id, stream) => {
-      const audioTrack = stream?.getAudioTracks?.().find((t) => t.readyState === "live" && t.enabled);
-      if (!audioTrack) return;
-      try {
-        const src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
-        src.connect(analyser);
-        analysers.push({ id, analyser, src });
-        dataBufs.push(new Uint8Array(analyser.frequencyBinCount));
-      } catch {
-        // Ignore browser audio context restrictions
+    const analysers = speakerAnalysersRef.current;
+    return () => {
+      for (const entry of analysers.values()) {
+        try { entry.src.disconnect(); } catch { /* ignore */ }
       }
+      analysers.clear();
+      if (speakerCtxRef.current && speakerCtxRef.current.state !== "closed") {
+        try { speakerCtxRef.current.close(); } catch { /* ignore */ }
+      }
+      speakerCtxRef.current = null;
     };
+  }, []);
 
-    try {
-      ctx = new AudioCtx();
-      if (localStream && !isMuted) attachTrack(userId, localStream);
-      Object.entries(peers).forEach(([pid, peerData]) => {
-        if (!remoteAudioStates[pid] && peerData?.stream) {
-          attachTrack(pid, peerData.stream);
-        }
-      });
-    } catch {
-      return;
+  useEffect(() => {
+    if (!permissionsGranted) return undefined;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return undefined;
+
+    const desired = new Map();
+    if (localStream && !isMuted) {
+      const localTrack = localStream.getAudioTracks?.().find((t) => t.readyState === "live" && t.enabled);
+      if (localTrack) desired.set(userId, localTrack);
+    }
+    Object.entries(peers).forEach(([pid, peerData]) => {
+      if (!remoteAudioStates[pid] && peerData?.stream) {
+        const remoteTrack = peerData.stream.getAudioTracks?.().find((t) => t.readyState === "live" && t.enabled);
+        if (remoteTrack) desired.set(pid, remoteTrack);
+      }
+    });
+
+    const map = speakerAnalysersRef.current;
+
+    // Remove stale or replaced entries only
+    for (const [id, entry] of map.entries()) {
+      const targetTrack = desired.get(id);
+      if (!targetTrack || targetTrack.id !== entry.trackId) {
+        try { entry.src.disconnect(); } catch { /* ignore */ }
+        map.delete(id);
+      }
     }
 
-    if (analysers.length === 0) {
+    if (desired.size > 0) {
+      if (!speakerCtxRef.current || speakerCtxRef.current.state === "closed") {
+        try {
+          speakerCtxRef.current = new AudioCtx();
+        } catch {
+          return undefined;
+        }
+      }
+      const ctx = speakerCtxRef.current;
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      for (const [id, track] of desired.entries()) {
+        if (map.has(id)) continue;
+        try {
+          const src = ctx.createMediaStreamSource(new MediaStream([track]));
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          src.connect(analyser);
+          map.set(id, {
+            trackId: track.id,
+            analyser,
+            src,
+            buf: new Uint8Array(analyser.frequencyBinCount),
+          });
+        } catch {
+          // Ignore browser audio context restrictions for individual tracks
+        }
+      }
+    }
+
+    if (map.size === 0) {
       const clearRaf = requestAnimationFrame(() => setAudioSpeakingPeers({}));
-      try { ctx?.close(); } catch { /* ignore */ }
       return () => cancelAnimationFrame(clearRaf);
     }
 
     const interval = setInterval(() => {
       const active = {};
-      analysers.forEach(({ id, analyser }, i) => {
-        const buf = dataBufs[i];
-        analyser.getByteFrequencyData(buf);
+      for (const [id, entry] of map.entries()) {
+        entry.analyser.getByteFrequencyData(entry.buf);
         let sum = 0;
-        for (let j = 0; j < buf.length; j++) sum += buf[j];
-        const avg = buf.length ? sum / buf.length : 0;
+        for (let j = 0; j < entry.buf.length; j++) sum += entry.buf[j];
+        const avg = entry.buf.length ? sum / entry.buf.length : 0;
         if (avg > 14) active[id] = true;
-      });
+      }
       setAudioSpeakingPeers((prev) => {
         const prevKeys = Object.keys(prev).sort().join(",");
         const nextKeys = Object.keys(active).sort().join(",");
@@ -970,13 +1146,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       });
     }, 320);
 
-    return () => {
-      clearInterval(interval);
-      analysers.forEach(({ src }) => {
-        try { src.disconnect(); } catch { /* ignore */ }
-      });
-      try { ctx?.close(); } catch { /* ignore */ }
-    };
+    return () => clearInterval(interval);
   }, [permissionsGranted, localStream, isMuted, peers, remoteAudioStates, userId]);
 
   useEffect(() => {
@@ -1074,11 +1244,53 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       window.SpeechRecognition || window.webkitSpeechRecognition;
     let fallback = null;
     let stopped = false;
+    const effectiveLocale = resolveRecognitionLocale(
+      speechLanguage,
+      lastReliableLangRef.current,
+      typeof navigator !== "undefined" ? navigator.language : "",
+    );
     const suppressed = () => signedAudioPlaying.current || replayingRef.current || mutedPreference.current;
-    const commit = (text) => {
+    const sessionPrefix = `${Date.now().toString(36)}`;
+    let utteranceCounter = 0;
+    let activeInterimId = null;
+    let lastInterimSentAt = 0;
+
+    const resolveLanguageMeta = (text, isFinal) => {
+      if (speechLanguage !== "auto") {
+        return { language: effectiveLocale, languageSource: "selected" };
+      }
+      const detected = detectCaptionLanguage(text, lastReliableLangRef.current);
+      if (isFinal && detected.source === "detected" && detected.language !== lastReliableLangRef.current) {
+        lastReliableLangRef.current = detected.language;
+        setActiveRecognitionLang(detected.language);
+      }
+      return { language: detected.language, languageSource: detected.source };
+    };
+
+    const commit = (text, { isFinal = true, utteranceId = null } = {}) => {
       if (stopped || suppressed()) return;
-      appendTranscript(peerId, text);
-      sendMessage("speech", { text });
+      const cleaned = normalizeCaptionText(text);
+      if (!cleaned) return;
+      const uid = utteranceId || `${sessionPrefix}-${++utteranceCounter}`;
+      const { language, languageSource } = resolveLanguageMeta(cleaned, isFinal);
+      const nowMs = Date.now();
+      appendTranscript(peerId, cleaned, displayName, "speech", {
+        isFinal,
+        utteranceId: uid,
+        language,
+        languageSource,
+        serverTs: nowMs,
+      });
+      if (isFinal || nowMs - lastInterimSentAt >= 250) {
+        lastInterimSentAt = nowMs;
+        sendMessage("speech", {
+          text: cleaned,
+          isFinal,
+          utteranceId: uid,
+          language,
+          languageSource,
+        });
+      }
     };
     const startFallback = () => {
       if (fallback || stopped) return;
@@ -1087,10 +1299,11 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       try {
         fallback = startWavSpeechFallback(track, {
           suppressed,
-          request: (bytes, signal) => roomFetch(roomId, "speech-audio?language=" + encodeURIComponent(speechLanguage), {
+          request: (bytes, signal) => roomFetch(roomId, "speech-audio?language=" + encodeURIComponent(effectiveLocale), {
             method: "POST", headers: { "Content-Type": "audio/wav" }, body: bytes, signal,
           }),
-          onText: commit, onStatus: setSpeechStatus,
+          onText: (t) => commit(t, { isFinal: true }),
+          onStatus: setSpeechStatus,
           onVoice: (active) => { speechInProgress.current = active; },
         });
       } catch { setSpeechStatus("Microphone fallback unavailable"); }
@@ -1106,8 +1319,8 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
 
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
-    recognition.interimResults = false;
-    recognition.lang = speechLanguage;
+    recognition.interimResults = true;
+    recognition.lang = effectiveLocale;
 
     const startRecognition = () => {
       const track = streamRef.current?.getAudioTracks().find((audio) => audio.readyState === "live" && audio.enabled);
@@ -1157,13 +1370,27 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
       if (isStopped || signedAudioPlaying.current || replayingRef.current) return;
       restartDelayMs = 200;
       backoffNextRestart = false;
+      let interimBuf = "";
       for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          const text = event.results[i][0].transcript.trim();
+        const result = event.results[i];
+        const transcript = result?.[0]?.transcript || "";
+        if (result.isFinal) {
+          const text = transcript.trim();
+          const finalUid = activeInterimId || `${sessionPrefix}-r${i}`;
+          activeInterimId = null;
           if (text) {
-            commit(text);
+            commit(text, { isFinal: true, utteranceId: finalUid });
           }
+        } else {
+          interimBuf += transcript;
         }
+      }
+      const trimmedInterim = interimBuf.trim();
+      if (trimmedInterim) {
+        if (!activeInterimId) {
+          activeInterimId = `${sessionPrefix}-i${++utteranceCounter}`;
+        }
+        commit(trimmedInterim, { isFinal: false, utteranceId: activeInterimId });
       }
     };
 
@@ -1242,8 +1469,21 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     peerId,
     localStream,
     speechLanguage,
+    activeRecognitionLang,
+    displayName,
     roomId,
   ]);
+
+  // Clear pinned participant automatically if they leave the meeting
+  useEffect(() => {
+    if (!pinnedParticipantId) return;
+    if (pinnedParticipantId === userId) return;
+    if (!(pinnedParticipantId in peers)) {
+      const clearRaf = requestAnimationFrame(() => setPinnedParticipantId(null));
+      return () => cancelAnimationFrame(clearRaf);
+    }
+    return undefined;
+  }, [peers, pinnedParticipantId, userId]);
 
   // Build participants list from real peers
   const participants = [
@@ -1939,7 +2179,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
     } else {
       try {
         const newStream = await safeGetUserMedia({
-          audio: true,
+          audio: buildAudioCaptureConstraints(preJoinAudioId),
         });
         if (!newStream) {
           alert(
@@ -1961,13 +2201,13 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
         setTimeout(() => setMeetingNotice(""), 4000);
       }
     }
-  }, [replaceTrack, isMuted, refreshMicrophone]);
+  }, [replaceTrack, isMuted, refreshMicrophone, preJoinAudioId]);
 
   const selectMediaDevice = useCallback(async (kind, deviceId) => {
     if (!deviceId) return;
     try {
       const constraint = kind === "audio"
-        ? { audio: { deviceId: { exact: deviceId } }, video: false }
+        ? { audio: buildAudioCaptureConstraints(deviceId), video: false }
         : { video: { deviceId: { exact: deviceId } }, audio: false };
       const picked = await safeGetUserMedia(constraint);
       if (!picked) return;
@@ -2759,6 +2999,7 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                 localPeerId={peerId}
                 recordingActive={recordingActive}
                 onGridWidthChange={handleVideoGridWidthChange}
+                peerQuality={networkQuality?.perPeer}
               />
               {captionsPresence.rendered && (
                 <div
@@ -2771,10 +3012,20 @@ function AdmittedMeeting({ admission, authorizedRoom }) {
                   <LiveCaptionsBar
                     captions={captionsList}
                     maxWidth={videoGridWidth}
-                    onClear={() => setCaptionsList([])}
+                    speechLanguage={speechLanguage}
+                    activeRecognitionLanguage={activeRecognitionLang}
+                    onSpeechLanguageChange={setSpeechLanguage}
+                    translationTarget={translationTarget}
+                    onTranslationTargetChange={setTranslationTarget}
+                    translationStatus={translationStatus}
+                    speechStatus={speechStatus}
+                    onClear={() => {
+                      finalizedCaptionKeysRef.current.clear();
+                      setCaptionsList([]);
+                    }}
                     onClose={() => {
                       setShowCaptions(false);
-                      try { localStorage.setItem("connectvee_captions", "false"); } catch {}
+                      try { localStorage.setItem("connectvee_captions", "false"); } catch { /* ignore */ }
                     }}
                   />
                 </div>

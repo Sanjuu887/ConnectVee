@@ -10,7 +10,7 @@ This document summarizes the implemented capabilities across ConnectVee, where t
 | --- | --- | --- |
 | **Inclusive Mode (Speech-to-Sign & Sign-to-Speech)** | Implemented | `frontend/meeting/src/features/inclusive/InclusivePanel.jsx`, `SignedSpeechSpeaker.jsx`, `backend/inclusive/`, `backend/routes/inclusive.py` |
 | **AI Meeting Assistant** | Implemented | `frontend/meeting/src/components/AIAssistantPanel.jsx`, `ai-services/assistant/server.js` |
-| **Live Captions** | Implemented | `frontend/meeting/src/components/LiveCaptionsBar.jsx`, `backend/routes/rooms.py` |
+| **Live Captions** | Implemented | `frontend/meeting/src/components/LiveCaptionsBar.jsx`, `frontend/meeting/src/features/captions/captionEngine.js`, `backend/inclusive/speech_to_text.py`, `backend/routes/rooms.py` |
 | **Live Collaboration** | Implemented | `frontend/meeting/src/components/MeetingUI.jsx`, `backend/services/collab_invites.py`, `frontend/collaboration/src/app/`, `frontend/collaboration/convex/` |
 | **ReLive – Meeting Rewind** | Implemented | `frontend/meeting/src/components/RewindPanel.jsx`, `frontend/meeting/src/hooks/useCanvasCapture.js`, `backend/services/recording_consent.py` |
 | **Smart Meeting Locker** | Implemented | `frontend/meeting/src/pages/MeetingLockerPage.jsx`, `MeetingDetailPage.jsx`, `frontend/meeting/src/features/locker/ShareControls.jsx`, `backend/main.py` |
@@ -43,7 +43,10 @@ See [docs/INCLUSIVE_MODE.md](INCLUSIVE_MODE.md) for the full technical pipeline.
 ## 3. Live Captions
 
 - Enabled by default when entering a meeting room and toggleable anytime from the meeting controls (persisted in browser storage).
-- Merges both spoken speech captions and recognized Sign-to-Speech captions into one attribution-verified transcript timeline (`LiveCaptionsBar.jsx`).
+- **Multilingual Speech & Detection**: Shares a unified BCP-47 locale list (`frontend/meeting/src/features/captions/captionEngine.js` and `backend/inclusive/speech_to_text.py`) covering English (`en-US`, `en-IN`, `en-GB`), Telugu (`te-IN`), Hindi (`hi-IN`), Tamil (`ta-IN`), Kannada (`kn-IN`), Malayalam (`ml-IN`), Bengali (`bn-IN`), Marathi (`mr-IN`), Spanish (`es-ES`), French (`fr-FR`), German (`de-DE`), Portuguese (`pt-BR`), Japanese (`ja-JP`), Korean (`ko-KR`), Chinese (`zh-CN`), Arabic (`ar-SA`), and Russian (`ru-RU`). Supports `Auto-detect` script/locale identification with confidence thresholds and hysteresis so single ambiguous words do not flip languages.
+- **Interim, Final & Attribution**: Displays interim captions in muted italics and finalized sentences with server-verified speaker names, `serverTs` timestamps, language badges, and `utteranceId` deduplication. Merges spoken speech and recognized Sign-to-Speech captions into one timeline (`LiveCaptionsBar.jsx`). Only finalized captions are appended to saved transcripts and Inclusive sign queues.
+- **Optional Caption Text Translation**: Room participants can choose a preferred display language (`POST /room/{room_id}/translate-caption`, powered by the existing `GROQ_API_KEY` LLM integration). Translated text renders separately beneath the original transcript and never replaces it. Translation is text-only (real-time speech-to-speech translation remains unimplemented). If `GROQ_API_KEY` is unconfigured, the endpoint returns `503` and original captions continue uninterrupted.
+- **Provider Limitations**: Browser Web Speech API listens in one active locale per session (auto-detection switches locale after high-confidence finalized utterances, not mid-word across simultaneous speakers). Recognition accuracy for regional accents and code-switched speech depends on browser/Google speech services. Speaker attribution uses authenticated room membership (no multi-speaker microphone diarization inside a single shared mic).
 
 ---
 

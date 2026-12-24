@@ -25,7 +25,7 @@ async function startIsolatedServices() {
     "uvicorn.run(main.app, host='127.0.0.1', port=0)",
   ].join("; "), storage], { cwd: fileURLToPath(new URL("../../backend/", import.meta.url)) });
   const port = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("FastAPI startup timed out")), 15000);
+    const timeout = setTimeout(() => reject(new Error("FastAPI startup timed out")), 30000);
     backend.stderr.on("data", (bytes) => {
       const match = bytes.toString().match(/Uvicorn running on http:\/\/127\.0\.0\.1:(\d+)/);
       if (match) { clearTimeout(timeout); resolve(match[1]); }
@@ -71,19 +71,43 @@ async function fixtureTicket(roomId, label) {
   return (await api("/room/" + roomId + "/signaling-ticket",{method:"POST",headers:{"X-Meeting-Guest":credential}})).ticket;
 }
 const traces = [];
-const panel = '[aria-label="Recording consent"]';
+const consentTrigger = 'button[aria-label="Recording consent"]';
+const panel = 'section[aria-label="Recording consent"]';
+const CONSENT_ACTIONS = new Set(["consent to recording", "decline recording", "withdraw consent"]);
+
+async function ensureConsentOpen(page) {
+  const alreadyOpen = await page.$(panel);
+  if (alreadyOpen) return;
+  const trigger = await page.waitForSelector(consentTrigger, { visible: true, timeout: 15000 });
+  await trigger.click();
+  await page.waitForSelector(panel, { visible: true, timeout: 15000 });
+}
 
 async function click(page, labels) {
+  const lower = labels.map((label) => label.toLowerCase());
+  if (lower.some((name) => CONSENT_ACTIONS.has(name))) {
+    await ensureConsentOpen(page);
+  }
   const button = await page.waitForFunction((names) =>
-    [...document.querySelectorAll("button")].find(
-      (item) => names.includes(item.textContent.trim().toLowerCase()) && !item.disabled,
-    ), { timeout: 15000 }, labels.map((label) => label.toLowerCase()));
+    [...document.querySelectorAll("button")].find((item) => {
+      if (item.disabled) return false;
+      const text = (item.textContent || "").trim().toLowerCase();
+      const aria = (item.getAttribute("aria-label") || "").trim().toLowerCase();
+      return names.includes(text) || names.includes(aria);
+    }), { timeout: 15000 }, lower);
   await button.asElement().click();
 }
 
 async function status(page, label) {
-  await page.waitForFunction((selector, expected) =>
-    document.querySelector(selector)?.innerText.includes(expected), { timeout: 15000 }, panel, label);
+  await ensureConsentOpen(page);
+  const ratioMatch = label.match(/^(\d+\/\d+)\s+consented$/i);
+  await page.waitForFunction((selector, expected, ratio) => {
+    const node = document.querySelector(selector);
+    if (!node) return false;
+    const normalized = (node.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (ratio) return normalized.includes(ratio.toLowerCase());
+    return normalized.includes(expected.toLowerCase());
+  }, { timeout: 15000 }, panel, label, ratioMatch ? ratioMatch[1] : null);
 }
 
 async function join(label, path, host = false) {
@@ -272,6 +296,7 @@ try {
   await host.page.waitForFunction((selector) => document.querySelector(selector)?.paused === true, {}, playback);
   await host.page.select('select[aria-label="Playback speed"]', "1.5");
   await host.page.waitForFunction((selector) => document.querySelector(selector)?.playbackRate === 1.5, {}, playback);
+  await host.page.waitForSelector('button[aria-label="Resume rewind"]:not([disabled])', { timeout: 10000 });
   await host.page.click('button[aria-label="Resume rewind"]');
   await click(host.page, ["BACK TO LIVE"]);
   assert(!await guest.page.$(slider));

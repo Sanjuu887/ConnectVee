@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { BACKEND_URL } from "../../config/networkConfig";
 import { useAnimatedPresence } from "../../hooks/useAnimatedPresence";
+import { CAPTION_LANGUAGES } from "../captions/captionEngine";
 import "./inclusive.css";
 
 const api = BACKEND_URL;
@@ -440,9 +441,12 @@ export default function InclusivePanel({
         <label className="inclusive-select-label">
           <span>Speech recognition language</span>
           <select value={speechLanguage} onChange={(event) => onSpeechLanguageChange(event.target.value)}>
-            <option value="en-US">English (United States)</option>
-            <option value="en-IN">English (India)</option>
-            <option value="en-GB">English (United Kingdom)</option>
+            <option value="auto">Auto-detect (multilingual)</option>
+            {CAPTION_LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label === lang.native ? lang.label : `${lang.label} (${lang.native})`}
+              </option>
+            ))}
           </select>
         </label>
       </section>
